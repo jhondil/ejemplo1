@@ -60,7 +60,8 @@ pricing_snapshots (pricing_version, consulted_date, pricing_json,
 - `product_id`: FK a `products`, N:1 — dos filas por producto.
 - `kind`: `image` | `text`. Dos vectores por producto (decisión de diseño #1).
 - `vector`: BLOB, el vector serializado.
-- `dim`, `model_version`: dimensión declarada y versión del modelo de embedding que lo produjo, para saber qué filas quedan obsoletas si el modelo cambia.
+- `dim`: **1024** (documento fuente §5). Nova 2 Multimodal Embeddings ofrece varias dimensiones vía Matryoshka; a esta escala de catálogo, 3072 no aporta mejora y triplica el almacenamiento, y 256 pierde el matiz que la búsqueda semántica necesita capturar. El valor vive en `config/models.yaml` (Constitución X), nunca hardcodeado — pero declarado ahí explícitamente, porque cambiarlo después obliga a reindexar el catálogo completo.
+- `model_version`: versión del modelo de embedding que produjo el vector, para saber qué filas quedan obsoletas si el modelo cambia.
 
 **`query_log`**
 - **Ciclo de vida de la fila**: se inserta al **abrir** la petición de `/api/search`, `/api/similar` o `/api/refine` — inmediatamente después de que el cuerpo pasa la validación de schema y antes de cualquier llamada a un modelo —, con `mode` y `query` ya conocidos y el resto de columnas en `NULL`. El `id` que SQLite asigna en ese momento es lo que `contracts/api.md` llama `request_id`. La fila se actualiza al **cerrar** la petición: con éxito, con los valores finales completos; ante un error de los seis de `contracts/api.md` §Contrato de error único que ocurra después de la inserción, con lo que se alcanzó a calcular (`latency_ms` parcial, `cost_micro_usd` reconstruido desde `phase_events`, y `decomposed_json`/`retrieved_ids`/`reranked_ids` si llegaron a existir). Esto es lo que garantiza que `phase_events.query_id` — que solo empieza a escribirse una vez que esta fila ya existe — nunca quede huérfano apuntando a una consulta inexistente. Excepción: si la petición nunca pasa la validación de schema (`malformed_request`), el router nunca se ejecuta y no hay fila que insertar — `contracts/api.md` define `request_id` como un identificador de correlación de logs independiente para ese caso. Deliberadamente no se agrega una columna de estado (p. ej. `failed`) para distinguir filas completas de parciales: `retrieved_ids`/`reranked_ids` en `NULL` ya es la señal, y no hacía falta estructura nueva para resolver esto.
@@ -135,7 +136,7 @@ descripcion      texto de 30 a 60 palabras en español
 | `sources.yaml` | Lista de 3-5 tiendas y URL de categoría objetivo por tienda | Módulo 0 (adquisición) |
 | `pricing.yaml` | Tabla de precios por modelo/unidad + fecha de consulta a la página de precios de Bedrock | Capa de `metering` (todas las fases con costo); cada carga puebla `pricing_snapshots` (ver "Historial de tarifas") |
 | `attributes.yaml` | Enums cerrados de la sección anterior | Módulo 1 (validación de enriquecimiento) |
-| `models.yaml` | Identificador de modelo por slot (los 5 de research.md), pesos de fusión de vectores por modo (decisión #1), umbral de confianza de descomposición, umbral mínimo de similitud, umbral de distancia de pHash para dedup | Todos los módulos que llaman un modelo o hacen búsqueda |
+| `models.yaml` | Identificador de modelo por slot (los 5 de research.md), dimensión del vector de embedding (1024, documento fuente §5), pesos de fusión de vectores por modo (decisión #1), umbral de confianza de descomposición, umbral mínimo de similitud, umbral de distancia de pHash para dedup | Todos los módulos que llaman un modelo o hacen búsqueda |
 
 ## Fusión de vectores
 

@@ -240,6 +240,7 @@ El operador revisa por qué una consulta dio el resultado que dio, y corre un co
 - **SC-007**: A partir del registro de cualquier consulta pasada, un operador puede reconstruir por qué se devolvió cada resultado, sin necesitar acceso a los sitios de origen.
 - **SC-008**: Toda corrida de adquisición que no alcanza el mínimo de 300 productos termina visiblemente advertida, nunca en silencio ni como si el catálogo fuera suficiente.
 - **SC-009**: El catálogo construido sigue disponible e íntegro después de reiniciar o actualizar el sistema, sin necesidad de repetir la construcción.
+- **SC-010**: El sistema completo se levanta con un solo comando y queda operable desde el navegador, sin ningún paso de configuración manual adicional.
 
 ## Assumptions
 

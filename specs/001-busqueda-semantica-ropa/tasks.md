@@ -16,6 +16,8 @@
 
 **Revisión siguiente**: dos hallazgos de una revisión exhaustiva de contratos. (1) El enum de error único no tenía valor para un fallo interno no previsto — se agregó `internal_error` (500), sexto y último valor. (2) `request_id` podía apuntar a una fila de `query_log` que nunca se escribió, porque `query_log` se insertaba al final de la petición — se pasó a insertar al **abrir** la petición y actualizar al cerrar, con o sin éxito; esto también elimina de raíz el riesgo de `phase_events` huérfanas. T006, T021, T064, T067, T068 se ampliaron in situ; T071 se revisó y **no** necesitó cambios (ya agregaba directo sobre `phase_events`, nunca dependió del momento en que se escribe `query_log`). Sin tareas nuevas — el total sigue en 94.
 
+**Revisión siguiente**: un valor del documento fuente no había llegado a los artefactos — la dimensión del embedding (1024) quedaba implícita solo en research.md, sin declararse en `config/models.yaml` ni en la tarea que escribe la columna `dim`. T010 y T046 se ampliaron in situ con el valor y su razón (reindexar todo el catálogo si cambia). Se agregó también, como referencia no normativa en el Bloque 4, que el objetivo real de adquisición es 500-800 productos, no el mínimo de 300 — sin tocar FR-012 ni el criterio de validez de la corrida. Sin tareas nuevas — el total sigue en 94.
+
 ## Formato
 
 `- [ ] T### [P?] [US#?] Descripción con ruta de archivo (FR-### / Constitución art. si aplica)`
@@ -48,7 +50,7 @@
 - [ ] T007 [P] Crear `back/config/sources.yaml` con 3-5 tiendas de ejemplo y su categoría objetivo (FR-001)
 - [ ] T008 [P] Crear `back/config/pricing.yaml` con la tabla de precios por modelo/unidad y `consulted_date` (FR-042)
 - [ ] T009 [P] Crear `back/config/attributes.yaml` con los enums cerrados de data-model.md §Esquema de atributos (Constitución VI, FR-014)
-- [ ] T010 [P] Crear `back/config/models.yaml`: identificador de modelo por slot, pesos de fusión de vectores por modo, umbral de confianza, umbral mínimo de similitud, umbral de distancia de pHash (data-model.md §Configuración)
+- [ ] T010 [P] Crear `back/config/models.yaml`: identificador de modelo por slot, **dimensión del vector de embedding = 1024** (documento fuente §5 — a esta escala de catálogo 3072 no aporta mejora y triplica el almacenamiento, 256 pierde el matiz que la búsqueda semántica necesita capturar; cambiarla después obliga a reindexar todo el catálogo), pesos de fusión de vectores por modo, umbral de confianza, umbral mínimo de similitud, umbral de distancia de pHash (data-model.md §Configuración)
 - [ ] T011 Implementar `back/app/config.py`: carga y validación Pydantic de los cuatro YAML anteriores más variables de entorno (Constitución X)
 - [ ] T012 Implementar `back/app/db.py`: conexión SQLite y creación de las seis tablas de data-model.md (`products`, `attributes`, `embeddings`, `query_log`, `phase_events`, `pricing_snapshots`), SQL directo sin ORM
 - [ ] T013 Implementar en `back/app/config.py` el cálculo de `pricing_version` como hash SHA-256 del contenido canónico de `pricing.yaml`, la inserción automática en `pricing_snapshots` cuando el hash es nuevo, y la verificación ruidosa cuando el hash ya existe pero el contenido difiere (Constitución VIII; data-model.md §Historial de tarifas)
@@ -84,6 +86,8 @@
 **Depende de**: Bloque 3
 **Carpetas**: `back/app/services/acquisition/`, `back/app/cli/acquire.py`, `back/tests/unit/`
 **[US1]** — todas las tareas de este bloque
+
+> **Referencia no normativa**: FR-012 fija el mínimo aceptable en 300 productos — eso es lo que hace válida una corrida y lo único que dispara la advertencia de T033. Pero el documento fuente (§3, Módulo 0) fija el objetivo real en 500-800; 300 es solo el piso. Vale la pena tenerlo presente al decidir cuántas de las 3-5 tiendas de `sources.yaml` (T007) configurar — apuntar solo al mínimo deja poco margen si alguna tienda rinde menos de lo esperado o se abandona por bloqueo (T026).
 
 - [ ] T024 [US1] Implementar el chequeo de `robots.txt` por dominio antes de encolar cualquier URL, en `back/app/services/acquisition/robots.py` (FR-003, Constitución II)
 - [ ] T025 [US1] Implementar el fetcher HTTP de adquisición en `back/app/services/acquisition/fetcher.py`: limitador de tasa por dominio (1 petición/2s, sin concurrencia), `User-Agent` identificable con correo de contacto, nunca reintenta 4xx, reintenta 5xx máximo dos veces con backoff exponencial (FR-004, FR-005, FR-006, Constitución II)
@@ -176,7 +180,7 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 
 - [ ] T044 [P] Implementar la generación del vector de imagen vía el adaptador de embedding en `back/app/services/indexing/embed_image.py` — si la llamada falla del todo (`model_unavailable`/`timeout`/`throttled` agotado), propaga la excepción sin envolver, para que T046/T049 decidan qué hacer con el producto (FR-017, decisión de diseño #1)
 - [ ] T045 [P] Implementar la generación del vector de texto a partir de la descripción visual enriquecida en `back/app/services/indexing/embed_text.py` — mismo tratamiento de fallo que T044 (FR-017, decisión de diseño #1)
-- [ ] T046 Implementar el guardado de ambos vectores como BLOB (con `dim`, `model_version`) en `back/app/services/indexing/store.py`: escribe fila(s) para un producto **solo si los dos vectores (T044 y T045) se generaron con éxito** en esta corrida — nunca una fila parcial con un solo vector, porque rompería la fusión ponderada (decisión de diseño #1); si alguno de los dos falla, descarta el que sí se generó y **no toca** las filas de `embeddings` que ese producto ya tuviera de una corrida anterior (contracts/cli.md §Fallos de modelo)
+- [ ] T046 Implementar el guardado de ambos vectores como BLOB (con `dim` = 1024, leído de `config/models.yaml` — nunca hardcodeado, ver T010 —, y `model_version`) en `back/app/services/indexing/store.py`: escribe fila(s) para un producto **solo si los dos vectores (T044 y T045) se generaron con éxito** en esta corrida — nunca una fila parcial con un solo vector, porque rompería la fusión ponderada (decisión de diseño #1); si alguno de los dos falla, descarta el que sí se generó y **no toca** las filas de `embeddings` que ese producto ya tuviera de una corrida anterior (contracts/cli.md §Fallos de modelo)
 - [ ] T047 Implementar la interfaz única `search(vector, filtros, k)` en `back/app/services/indexing/search.py`: carga de matrices numpy a memoria al arrancar, mapeo índice↔`product_id`, producto punto sobre vectores normalizados, filtros duros como prefiltro (FR-017, data-model.md §Interfaz única de búsqueda)
 - [ ] T048 Implementar la fusión de vectores por modo con los pesos de `config/models.yaml` en `back/app/services/indexing/fusion.py` (decisión de diseño #1)
 - [ ] T049 Implementar el comando `back/app/cli/reindex.py`: orquesta embedding + guardado; lleva el mismo contador de fallos de modelo consecutivos que T033/T039/T065 (se incrementa con cualquier fallo de T044 o T045, se resetea con cualquier éxito) y aborta si alcanza el umbral de `config/models.yaml`; imprime conteo/dimensión/versión, **por separado** cuántos productos quedaron sin reindexar por fallo de modelo, e indica explícitamente que el backend debe reiniciarse para que los nuevos vectores queden disponibles; código de salida `0` en cierre normal (incluidos fallos aislados), distinto de `0` si se abortó (contracts/cli.md §Fallos de modelo)
@@ -303,7 +307,7 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 - [ ] T090 [P] Crear `front/.dockerignore`: excluye `node_modules`, `dist`
 - [ ] T091 Escribir `docker-compose.yml`: servicios `back` + `front`, `back/data` como volumen **nombrado**, credenciales de AWS vía `environment:` desde `.env` (Constitución IX, XI)
 - [ ] T092 [P] Crear `.env.example` documentando las claves de AWS sin valores (Constitución XI)
-- [ ] T093 Ejecutar `docker compose up` end-to-end y validar Validación 2 de quickstart.md
+- [ ] T093 Ejecutar `docker compose up` end-to-end y validar Validación 2 de quickstart.md (SC-010)
 - [ ] T094 Ejecutar Validación 8 de quickstart.md: destruir y recrear los contenedores (**nunca** `down -v`) y confirmar que el catálogo persiste (FR-048, SC-009, Constitución IX)
 
 **Checkpoint**: `docker compose up` funciona sin pasos manuales; destruir/recrear conserva el catálogo.
