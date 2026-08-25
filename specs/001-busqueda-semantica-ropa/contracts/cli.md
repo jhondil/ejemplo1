@@ -1,0 +1,66 @@
+# CLI Contracts: Copiloto de Búsqueda Semántica de Ropa
+
+Comandos de operador — User Stories 1 y 6, expuestos como módulos ejecutables bajo `app/cli` (documento fuente §5 "Entorno Python — uv"), ya listados como convención del proyecto en `CLAUDE.md`:
+
+```
+uv run python -m app.cli.acquire
+uv run python -m app.cli.enrich
+uv run python -m app.cli.reindex
+uv run python -m app.cli.evaluate
+uv run python -m app.cli.costs
+```
+
+Vía Docker (mismo entorno que producción): anteponer `docker compose run --rm back` a cualquiera de los anteriores.
+
+## `acquire`
+
+Ejecuta el Módulo 0 completo — User Story 1.
+
+**Entrada**: `config/sources.yaml` (3-5 tiendas + categoría objetivo cada una). Sin argumentos de línea de comandos adicionales necesarios para el camino normal.
+
+**Comportamiento**: descubre URLs de producto, aplica la cascada de extracción respetando `robots.txt` y el rate limit por dominio, valida/descarta/deduplica, escribe en `products`.
+
+**Salida** (Reporte de adquisición, entidad del spec): al finalizar, imprime:
+- productos intentados, incorporados y descartados con motivo por producto descartado (FR-011)
+- por cada dominio abandonado por bloqueo, el motivo (FR-007)
+- si el total incorporado es menor a 300: una advertencia explícita indicando cuántos faltan y de qué tiendas se obtuvo menos de lo esperado (FR-012) — la corrida **no** falla con código de salida de error solo por no alcanzar el mínimo; el criterio de "válida" es de negocio (advertencia visible), no un fallo de proceso. El formato exacto de salida (texto plano vs JSON) se decide en `/speckit-tasks`.
+
+**Código de salida**: `0` en un cierre normal (incluso con advertencia de volumen insuficiente); distinto de `0` solo ante un fallo real del proceso (p. ej. `sources.yaml` inválido).
+
+## `enrich`
+
+Ejecuta el Módulo 1 — enriquecimiento visual de los productos ya adquiridos.
+
+**Entrada**: productos en `products` sin fila en `attributes`, o con fila marcada para reprocesar.
+
+**Comportamiento**: llama al modelo de visión por producto, valida contra `config/attributes.yaml`, reintenta una vez ante valor fuera de enum, cachea por `image_hash` (FR-015) para nunca reprocesar una imagen ya enriquecida.
+
+**Salida**: conteo de productos enriquecidos, cacheados (sin llamada nueva) y marcados para revisión por atributo indeterminado tras el reintento (FR-014).
+
+## `reindex`
+
+Ejecuta el Módulo 2 — construye/reconstruye los vectores del catálogo.
+
+**Entrada**: productos con fila en `attributes`.
+
+**Comportamiento**: genera los dos vectores por producto (imagen, texto enriquecido), los guarda como BLOB en `embeddings`. No requiere reiniciar el backend para que los nuevos vectores queden disponibles en memoria — o si lo requiere, el comando lo indica explícitamente al terminar (decisión de implementación en `/speckit-tasks`).
+
+**Salida**: conteo de vectores generados, dimensión y versión de modelo usada.
+
+## `evaluate`
+
+Ejecuta el Módulo 5 — User Story 6. Cubre FR-034, FR-035.
+
+**Entrada**: el conjunto fijo de 30-50 consultas de referencia con resultados esperados (fixture versionado, no tabla de producción — ver data-model.md).
+
+**Comportamiento**: corre cada consulta de referencia contra el pipeline real de búsqueda (mismo camino que `POST /api/search`), compara los resultados obtenidos contra los esperados.
+
+**Salida**: la métrica de acierto agregada, y — para poder comparar contra la corrida anterior (FR-035) — la corrida queda registrada (archivo con timestamp o tabla ligera, a decidir en `/speckit-tasks`) para que una ejecución posterior pueda mostrar el delta.
+
+## `costs`
+
+Expone la porción de Módulo 6 que el spec reserva para operador — FR-047: costo histórico acumulado y costo promedio por consulta, desde línea de comandos (distinto de `GET /api/costs/session`, que es el acumulado de la sesión del frontend).
+
+**Comportamiento**: agrega todo `phase_events` con `query_id IS NOT NULL` de toda la vida del catálogo (no solo la sesión actual del frontend) para el costo histórico total y el promedio por consulta; agrega por separado `phase_events` con `query_id IS NULL` para el costo único de catálogo — mismos dos buckets disjuntos que en el endpoint HTTP (Constitución V).
+
+**Salida**: costo histórico total, costo promedio por consulta, costo único de catálogo con su desglose por fase y costo por producto indexado (mismo contenido conceptual que el bloque `catalog` de `GET /api/costs/session`, pero sobre todo el histórico, no una sesión).
