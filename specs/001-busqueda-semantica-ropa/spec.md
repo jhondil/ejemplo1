@@ -143,7 +143,7 @@ El operador revisa por qué una consulta dio el resultado que dio, y corre un co
 - **FR-003**: El sistema DEBE respetar las reglas de exclusión de rastreo publicadas por cada dominio de origen, y DEBE excluir de la adquisición cualquier dominio que las prohíba.
 - **FR-004**: El sistema DEBE limitar sus solicitudes a un mismo dominio de origen a un máximo de una cada 2 segundos, sin solicitudes simultáneas a ese dominio.
 - **FR-005**: El sistema DEBE identificarse ante los sitios de origen de forma que un operador humano responsable pueda ser contactado.
-- **FR-006**: El sistema NUNCA DEBE reintentar una solicitud rechazada por el sitio de origen por un motivo atribuible a la propia solicitud; DEBE reintentar como máximo dos veces, con espera creciente entre intentos, una solicitud que falla por un motivo atribuible al sitio de origen.
+- **FR-006**: El sistema NUNCA DEBE reintentar una solicitud que reciba un código de estado HTTP 4xx; DEBE reintentar como máximo dos veces, con espera creciente entre intentos, una solicitud que reciba un código de estado HTTP 5xx.
 - **FR-007**: El sistema NUNCA DEBE intentar evadir un mecanismo de bloqueo automatizado de un sitio de origen; ante tal bloqueo, DEBE abandonar ese dominio por completo, registrar el motivo, y continuar la adquisición con los dominios restantes.
 - **FR-008**: Para cada producto candidato, el sistema DEBE obtener título, precio, moneda, disponibilidad e imagen principal, priorizando las fuentes de datos más confiables y estructuradas de la página antes de recurrir a interpretación asistida por IA, y sin inventar ningún valor que no pueda determinar por esas vías.
 - **FR-009**: El sistema DEBE descartar cualquier producto candidato al que le falte título, precio numérico mayor que cero, moneda, imagen descargable en una resolución mínima utilizable, o URL de origen.
@@ -200,6 +200,9 @@ El operador revisa por qué una consulta dio el resultado que dio, y corre un co
 - **FR-045**: El sistema DEBE medir y mostrar el tiempo total de una consulta frente al presupuesto de latencia definido, junto con el porcentaje de ese presupuesto consumido.
 - **FR-046**: El sistema DEBE mostrar los percentiles 50 y 95 de latencia acumulados de la sesión.
 - **FR-047**: El operador DEBE poder consultar, desde línea de comandos, el costo histórico acumulado y el costo promedio por consulta.
+- **FR-054**: El panel de costos y tiempos DEBE presentarse inicialmente contraído, mostrando solo las cifras totales; el usuario DEBE poder expandirlo para ver el desglose completo.
+- **FR-055**: Cada etapa DEBE conservar la misma identidad visual entre la vista de costo y la vista de tiempo.
+- **FR-056**: El sistema DEBE mostrar la interpretación de la consulta al usuario tan pronto esté disponible, sin esperar a que el resto de la consulta termine.
 
 **Continuidad y protección del catálogo**
 
@@ -242,7 +245,6 @@ El operador revisa por qué una consulta dio el resultado que dio, y corre un co
 
 - El catálogo de esta versión cubre una sola categoría de producto (camisas casuales de hombre), tal como delimita el documento fuente; ampliar a más categorías queda fuera de esta especificación.
 - "Confianza insuficiente" y "umbral mínimo de relevancia" son criterios configurables cuyo valor exacto se ajusta durante la implementación y la evaluación continua; el requisito de producto es que, por debajo de ese umbral, el sistema nunca adivine ni muestre resultados sin advertirlo.
-- La capacidad de búsqueda por similitud se diseña como una pieza aislada del resto del sistema, dado que se anticipa que el catálogo pueda crecer y requerir una implementación distinta más adelante; los detalles de esa implementación no son parte de esta especificación.
 - El demo asume un solo usuario interactuando a la vez; no se diseña para carga concurrente.
 - El operador tiene acceso a línea de comandos y no requiere una interfaz gráfica para las tareas de construcción y mantenimiento del catálogo.
 - Se asume acceso a un modelo de interpretación de lenguaje, un modelo de visión, y una capacidad de comparación por similitud, sin comprometerse en esta especificación a un proveedor o producto concreto.
