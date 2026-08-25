@@ -104,7 +104,7 @@ GET /api/costs/session
        per_1000_usd: float,
        tokens_in: int, tokens_out: int, docs: int,
        catalog: { one_time_usd: float, products: int,
-                  usd_per_product: float,
+                  usd_per_product: float | null,
                   phases: [ { phase: string, tokens_in: int,
                               tokens_out: int, usd: float } ] },
        latency_p50_ms: int, latency_p95_ms: int,
@@ -113,6 +113,8 @@ GET /api/costs/session
 ```
 
 `catalog` es siempre un bloque separado (Constitución V, FR-037) — nunca se suma a `total_usd`, que es exclusivamente el acumulado por consulta de la sesión.
+
+`catalog.usd_per_product` es `null` cuando `catalog.products = 0` (antes de la primera adquisición) — no aplica, no es un cero legítimo: no hay ningún producto sobre el cual repartir `one_time_usd`. En cualquier otro caso es `one_time_usd / products`. Mismo criterio que ya usa `Cost`/`breakdown` en el resto del contrato: `0` es un cero real, `null` es "no aplica o no se pudo calcular".
 
 ## Tipos compartidos
 

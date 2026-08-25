@@ -10,6 +10,10 @@
 
 **Revisión siguiente**: esas mismas correcciones habían dejado dos huecos sin cerrar — `POST /api/refine` no tenía equivalente de `low_confidence_results`, y el enum de errores no cubría *throttling*. Se cerraron ambos sin añadir tareas nuevas (T006, T014, T021, T062, T080, T081 se ampliaron in situ) — el total sigue en 94.
 
+**Revisión siguiente**: una verificación final encontró dos huecos más — `catalog.usd_per_product` sin definir para catálogo vacío, y ningún comando de operador declaraba qué pasa cuando una llamada a Bedrock falla del todo a mitad de una corrida. Ambos cerrados sin tareas nuevas (T029, T033, T036, T039, T065, T066 se ampliaron in situ con la distinción fallo-de-modelo vs. datos-inválidos, el corte por fallos consecutivos, y el código de salida correspondiente) — el total sigue en 94.
+
+**Revisión siguiente**: se cerró el hueco de `reindex` señalado explícitamente en la ronda anterior — mismo patrón que `enrich` (producto sin fila, reintento automático en la siguiente corrida, mismo contador y código de salida), más la regla de atomicidad entre los dos vectores por producto que `reindex` necesitaba y `enrich` no. T044, T045, T046, T049 se ampliaron in situ — el total sigue en 94.
+
 ## Formato
 
 `- [ ] T### [P?] [US#?] Descripción con ruta de archivo (FR-### / Constitución art. si aplica)`
@@ -84,11 +88,11 @@
 - [ ] T026 [US1] Implementar la heurística de bloqueo en `back/app/services/acquisition/blocking.py`: 403 sostenido o firma de página de desafío → abandono inmediato del dominio; 429 → reduce la tasa de ese dominio y solo escala a abandono si persiste tras la reducción (FR-007, research.md heurística anti-bot corregida)
 - [ ] T027 [US1] Implementar el descubrimiento de URLs de producto (vía `sitemap.xml` o paginación de categoría) en `back/app/services/acquisition/discovery.py` (FR-002)
 - [ ] T028 [P] [US1] Implementar los niveles 1 y 2 de la cascada de extracción (JSON-LD `schema.org/Product`, meta tags OpenGraph) en `back/app/services/acquisition/extract_structured.py` (FR-008, decisión de diseño #2)
-- [ ] T029 [P] [US1] Implementar el nivel 3 de la cascada (extracción por LLM vía adaptador Bedrock, solo para campos aún faltantes, nunca inventa) en `back/app/services/acquisition/extract_llm.py` (FR-008, decisión de diseño #2)
+- [ ] T029 [P] [US1] Implementar el nivel 3 de la cascada (extracción por LLM vía adaptador Bedrock, solo para campos aún faltantes, nunca inventa) en `back/app/services/acquisition/extract_llm.py` — si la llamada al modelo falla del todo (`model_unavailable`/`timeout`/`throttled` agotado), el campo queda igual sin determinar pero etiquetado "fallo de modelo", distinto de "el LLM no pudo determinarlo", para que T033 los reporte por separado (FR-008, decisión de diseño #2, contracts/cli.md §Fallos de modelo)
 - [ ] T030 [US1] Implementar el orquestador de la cascada en `back/app/services/acquisition/cascade.py`: nivel 1 → nivel 2 → nivel 3 en orden estricto, cada nivel invocado solo para los campos que el anterior dejó incompletos (decisión de diseño #2)
 - [ ] T031 [US1] Implementar validación/descarte (título, precio > 0, moneda, imagen mínima, URL de origen) y deduplicación por `(retailer, sku)` + pHash en `back/app/services/acquisition/validate.py` (FR-009, FR-010, research.md pHash)
 - [ ] T032 [US1] Implementar la descarga y almacenamiento local de la imagen principal en `back/app/services/acquisition/images.py` (FR-049, parte de adquisición)
-- [ ] T033 [US1] Implementar el comando `back/app/cli/acquire.py`: orquesta descubrimiento → cascada → validación → escritura en `products`, imprime el reporte final en texto plano (intentados/incorporados/descartados con motivo, dominios abandonados, advertencia explícita si < 300) (FR-011, FR-012, contracts/cli.md)
+- [ ] T033 [US1] Implementar el comando `back/app/cli/acquire.py`: orquesta descubrimiento → cascada → validación → escritura en `products`; lleva un contador de fallos de modelo consecutivos (T029) y aborta la corrida si alcanza el umbral de `config/models.yaml` (por defecto 5), sin saltarse el registro en `phase_events` de las llamadas ya hechas; imprime el reporte final en texto plano — intentados, incorporados, descartados por datos inválidos con motivo, descartados/pendientes por fallo de modelo **por separado**, dominios abandonados, advertencia explícita si < 300, o aviso de corrida abortada por caída sostenida del proveedor; código de salida `0` en cierre normal (incluida cualquier advertencia), distinto de `0` si se abortó (FR-011, FR-012, contracts/cli.md §Fallos de modelo)
 - [ ] T034 [P] [US1] Test unitario: la cascada de extracción respeta el orden estricto y no invoca el nivel LLM si JSON-LD ya completó todos los campos obligatorios, en `back/tests/unit/test_extraction_cascade.py` (decisión de diseño #2)
 
 **Checkpoint** (Independent Test de US1): correr `acquire` produce productos en `products` y un reporte con conteos y motivos de descarte. Bloque más grande del plan (11 tareas), en el límite de las ~12 pedidas — señalado en vez de partirlo por mi cuenta.
@@ -102,10 +106,10 @@
 **Carpetas**: `back/app/services/enrichment/`, `back/app/prompts/`, `back/app/cli/enrich.py`
 
 - [ ] T035 Escribir el prompt de enriquecimiento visual versionado en `back/app/prompts/enrichment_v1.md` (Constitución X)
-- [ ] T036 Implementar la llamada al modelo de visión vía el adaptador Bedrock en `back/app/services/enrichment/enrich.py`, incluida la escritura de `model_version`/`prompt_version` en `attributes` (FR-013, FR-016)
+- [ ] T036 Implementar la llamada al modelo de visión vía el adaptador Bedrock en `back/app/services/enrichment/enrich.py`, incluida la escritura de `model_version`/`prompt_version` en `attributes`; si la llamada falla del todo (`model_unavailable`/`timeout`/`throttled` agotado), no se escribe fila en `attributes` para ese producto — queda pendiente y se reintenta solo en la próxima corrida de `enrich`, porque T039 solo procesa productos sin fila en `attributes` —, distinto del caso de valor fuera de enum (T037), que sí escribe una fila con `needs_review` (FR-013, FR-016, contracts/cli.md §Fallos de modelo)
 - [ ] T037 Implementar la validación del JSON devuelto contra `config/attributes.yaml`, con reintento único ante un valor fuera de enum y marca `needs_review = true` en el segundo fallo, en `back/app/services/enrichment/validate.py` (FR-014, Constitución VI)
 - [ ] T038 Implementar el caché de enriquecimiento por `image_hash` en `back/app/services/enrichment/cache.py` (FR-015)
-- [ ] T039 Implementar el comando `back/app/cli/enrich.py`: orquesta enriquecimiento + caché, imprime conteos (contracts/cli.md)
+- [ ] T039 Implementar el comando `back/app/cli/enrich.py`: orquesta enriquecimiento + caché; lleva el mismo contador de fallos de modelo consecutivos que T033 y aborta si alcanza el umbral de `config/models.yaml`; imprime conteos — enriquecidos, cacheados, marcados `needs_review` por enum (T037), y **por separado** productos sin enriquecer por fallo de modelo; código de salida `0` en cierre normal, distinto de `0` si se abortó (contracts/cli.md §Fallos de modelo)
 
 **Checkpoint**: correr `enrich` dos veces seguidas no genera ninguna llamada nueva al modelo la segunda vez.
 
@@ -168,12 +172,12 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 **Depende de**: Bloque 5 (NO depende del Bloque 6)
 **Carpetas**: `back/app/services/indexing/`, `back/app/cli/reindex.py`
 
-- [ ] T044 [P] Implementar la generación del vector de imagen vía el adaptador de embedding en `back/app/services/indexing/embed_image.py` (FR-017, decisión de diseño #1)
-- [ ] T045 [P] Implementar la generación del vector de texto a partir de la descripción visual enriquecida en `back/app/services/indexing/embed_text.py` (FR-017, decisión de diseño #1)
-- [ ] T046 Implementar el guardado de ambos vectores como BLOB (con `dim`, `model_version`) en `back/app/services/indexing/store.py`
+- [ ] T044 [P] Implementar la generación del vector de imagen vía el adaptador de embedding en `back/app/services/indexing/embed_image.py` — si la llamada falla del todo (`model_unavailable`/`timeout`/`throttled` agotado), propaga la excepción sin envolver, para que T046/T049 decidan qué hacer con el producto (FR-017, decisión de diseño #1)
+- [ ] T045 [P] Implementar la generación del vector de texto a partir de la descripción visual enriquecida en `back/app/services/indexing/embed_text.py` — mismo tratamiento de fallo que T044 (FR-017, decisión de diseño #1)
+- [ ] T046 Implementar el guardado de ambos vectores como BLOB (con `dim`, `model_version`) en `back/app/services/indexing/store.py`: escribe fila(s) para un producto **solo si los dos vectores (T044 y T045) se generaron con éxito** en esta corrida — nunca una fila parcial con un solo vector, porque rompería la fusión ponderada (decisión de diseño #1); si alguno de los dos falla, descarta el que sí se generó y **no toca** las filas de `embeddings` que ese producto ya tuviera de una corrida anterior (contracts/cli.md §Fallos de modelo)
 - [ ] T047 Implementar la interfaz única `search(vector, filtros, k)` en `back/app/services/indexing/search.py`: carga de matrices numpy a memoria al arrancar, mapeo índice↔`product_id`, producto punto sobre vectores normalizados, filtros duros como prefiltro (FR-017, data-model.md §Interfaz única de búsqueda)
 - [ ] T048 Implementar la fusión de vectores por modo con los pesos de `config/models.yaml` en `back/app/services/indexing/fusion.py` (decisión de diseño #1)
-- [ ] T049 Implementar el comando `back/app/cli/reindex.py`: orquesta embedding + guardado, imprime conteo/dimensión/versión, e indica explícitamente que el backend debe reiniciarse para que los nuevos vectores queden disponibles (contracts/cli.md)
+- [ ] T049 Implementar el comando `back/app/cli/reindex.py`: orquesta embedding + guardado; lleva el mismo contador de fallos de modelo consecutivos que T033/T039/T065 (se incrementa con cualquier fallo de T044 o T045, se resetea con cualquier éxito) y aborta si alcanza el umbral de `config/models.yaml`; imprime conteo/dimensión/versión, **por separado** cuántos productos quedaron sin reindexar por fallo de modelo, e indica explícitamente que el backend debe reiniciarse para que los nuevos vectores queden disponibles; código de salida `0` en cierre normal (incluidos fallos aislados), distinto de `0` si se abortó (contracts/cli.md §Fallos de modelo)
 
 **Checkpoint**: `reindex` produce dos vectores por producto; `search()` devuelve resultados coherentes contra un vector de prueba.
 
@@ -223,8 +227,8 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 **Carpetas**: `back/app/services/search/`, `back/app/cli/evaluate.py`, `back/tests/contract/`
 
 - [ ] T064 [US6] Implementar la escritura en `query_log` al final de cada petición de `POST /api/search`, `POST /api/similar` y `POST /api/refine`, en `back/app/services/search/query_logging.py`, invocado desde los routers de los Bloques 8 y 9 (FR-033, SC-007)
-- [ ] T065 [US6] Implementar el comando `back/app/cli/evaluate.py`: carga `evaluation_set.yaml` del Bloque 6, ejecuta cada consulta contra el pipeline real de `POST /api/search`, compara contra `expected` según su `mode` (`product_ids`/`criteria`/`status`), calcula la métrica de acierto (FR-034)
-- [ ] T066 [US6] Implementar en `back/app/cli/evaluate.py` el registro de cada corrida como un archivo JSON con timestamp en `back/data/eval_runs/`, leyendo el más reciente antes de escribir el nuevo para mostrar el delta contra la corrida anterior (FR-035)
+- [ ] T065 [US6] Implementar el comando `back/app/cli/evaluate.py`: carga `evaluation_set.yaml` del Bloque 6, ejecuta cada consulta contra el pipeline real de `POST /api/search`, compara contra `expected` según su `mode` (`product_ids`/`criteria`/`status`); si una consulta falla por fallo de modelo (no por baja calidad), se clasifica como `error` — aparte de acierto/fallo — y se excluye del cálculo de la métrica; lleva el mismo contador de fallos consecutivos que T033/T039 y aborta la corrida si alcanza el umbral de `config/models.yaml`; código de salida `0` en cierre normal (incluidas consultas `error` aisladas), distinto de `0` si se abortó (FR-034, contracts/cli.md §Fallos de modelo)
+- [ ] T066 [US6] Implementar en `back/app/cli/evaluate.py` el registro de cada corrida como un archivo JSON con timestamp en `back/data/eval_runs/`, leyendo el más reciente antes de escribir el nuevo para mostrar el delta contra la corrida anterior; una corrida abortada por fallos de modelo consecutivos (T065) no se guarda en `eval_runs/` — no hay métrica completa que sea comparable — y se reporta solo en pantalla (FR-035)
 - [ ] T067 [P] [US5] Test de contrato: `query_log.cost_micro_usd` de una consulta coincide exactamente con la suma de `cost_micro_usd` no nulos de sus `phase_events` asociadas, en `back/tests/contract/test_cost_reconciliation.py` (Constitución IV, SC-004)
 
 **Checkpoint** (Independent Test de US6): `evaluate` produce una métrica reproducible que distingue aciertos de fallos, incluidos los del grupo negativo.
