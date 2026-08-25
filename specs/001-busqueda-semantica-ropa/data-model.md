@@ -8,7 +8,8 @@ Extraído del documento fuente §5 "Arquitectura", organizado contra las entidad
 products     (id, retailer, sku, source_url, image_path, image_hash,
               title, price, currency, in_stock, raw_json, created_at)
 
-attributes   (product_id, json, model_version, prompt_version, created_at)
+attributes   (product_id, json, model_version, prompt_version,
+              needs_review, created_at)
 
 embeddings   (product_id, kind, vector BLOB, dim, model_version)
 
@@ -16,9 +17,12 @@ query_log    (id, mode, query, decomposed_json, retrieved_ids,
               reranked_ids, latency_ms, cost_micro_usd, created_at)
 
 phase_events (id, query_id, seq, phase, executor, units_in,
-              units_out, unit_kind, cost_micro_usd,
+              units_out, unit_kind, cost_micro_usd, cost_status,
               latency_ms, started_at_offset_ms,
               pricing_version, created_at)
+
+pricing_snapshots (pricing_version, consulted_date, pricing_json,
+              captured_at)
 ```
 
 ### Mapeo a las entidades del spec
@@ -30,7 +34,7 @@ phase_events (id, query_id, seq, phase, executor, units_in,
 | Consulta registrada | `query_log` |
 | Evento de fase | `phase_events` |
 | Reporte de adquisición | No persistido como tabla — se compone al cierre de una corrida de `acquire` a partir de sus contadores en memoria y se imprime; ver `contracts/cli.md` |
-| Tabla de precios vigente | `config/pricing.yaml` (no es una tabla SQL — es config, Constitución X) |
+| Tabla de precios vigente | `config/pricing.yaml` para la versión vigente (no es una tabla SQL — es config, Constitución X); `pricing_snapshots` para resolver cualquier `pricing_version` histórica referenciada desde `phase_events` — ver "Historial de tarifas" abajo |
 | Refinamiento | No persistido — vive en el estado de la conversación del frontend y se envía en cada `POST /api/refine`; ver `contracts/api.md` |
 | Conjunto de evaluación | Archivo de datos de evaluación (fixture), no tabla de producción |
 
@@ -48,8 +52,9 @@ phase_events (id, query_id, seq, phase, executor, units_in,
 
 **`attributes`**
 - `product_id`: FK a `products`, 1:1.
-- `json`: el perfil de atributos — ver "Esquema de atributos" abajo. Campos fuera de enum tras el segundo intento quedan `null` (Constitución VI); el producto se marca para revisión (columna adicional de revisión pendiente, o un valor reservado en `json`, a decidir en `/speckit-tasks`).
+- `json`: el perfil de atributos — ver "Esquema de atributos" abajo. Campos fuera de enum tras el segundo intento quedan `null` (Constitución VI).
 - `model_version`, `prompt_version`: qué versión de modelo y de prompt generaron esta fila (Constitución VIII, FR-016).
+- `needs_review`: booleano, `true` cuando al menos un campo de `json` quedó `null` por agotar el reintento de enum. Columna dedicada, no un valor reservado dentro de `json`: el operador necesita poder filtrar productos pendientes de revisión con SQL directo (`WHERE needs_review`), sin parsear el JSON de cada fila.
 
 **`embeddings`**
 - `product_id`: FK a `products`, N:1 — dos filas por producto.
@@ -62,20 +67,40 @@ phase_events (id, query_id, seq, phase, executor, units_in,
 - `query`: texto original del comprador.
 - `decomposed_json`: filtros duros + descripción literal + clasificación metáfora/literal + confianza (FR-019, FR-021).
 - `retrieved_ids`, `reranked_ids`: para reconstruir por qué salió cada resultado (FR-033, SC-007).
-- `latency_ms`, `cost_micro_usd`: totales de la petición — DEBEN coincidir exactamente con la suma de las filas de `phase_events` de esa consulta (Constitución IV, SC-004).
+- `latency_ms`, `cost_micro_usd`: totales de la petición — DEBEN coincidir exactamente con la suma de las filas de `phase_events` de esa consulta (Constitución IV, SC-004). Para `cost_micro_usd`, esa suma es sobre los valores no nulos (las fases con `cost_status = no_calculable` quedan excluidas de la suma por ser `null`, no por ser `0`; ver `cost_status` abajo).
 
 **`phase_events`**
 - `query_id`: `NULL` para las tres fases de catálogo (`extraccion`, `enriquecimiento`, `indexacion`); obligatorio para las fases de consulta (`descomposicion`, `embedding`, `busqueda_vectorial`, `rerank`) y para `otros`. Esta columna es el mecanismo concreto de separación de buckets (Constitución V).
 - `phase`: uno de `extraccion | enriquecimiento | indexacion | descomposicion | embedding | busqueda_vectorial | rerank | otros`.
 - `executor`: qué componente/modelo ejecutó la fase (para la columna "modelo" del panel de costos).
 - `units_in`, `units_out`, `unit_kind`: salida directa del adaptador Bedrock normalizado (decisión #4); `unit_kind` es `tokens | imagenes | documentos`. `busqueda_vectorial` y `otros` llevan `units_in`/`units_out` en `null` — no consumen unidades de modelo.
-- `cost_micro_usd`: entero en micro-dólares (Constitución III); `0` o `null` para fases sin costo (`busqueda_vectorial`, `otros`), nunca inventado para las que sí tienen costo pero les falta precio — ese caso usa el estado "no calculable" a nivel de agregación (FR-043), no un valor en esta columna.
+- `cost_status`: `calculado | sin_costo | no_calculable`. Resuelve la ambigüedad de qué significa un costo en cero o ausente (FR-043): `sin_costo` es para fases que por naturaleza no cuestan (`busqueda_vectorial`, `otros`); `no_calculable` es para una fase que sí consumió recursos reales pero no tiene precio vigente en `pricing.yaml`; `calculado` es el caso normal, con precio aplicado. Un `SUM` sobre `cost_micro_usd` nunca puede distinguir estos dos casos por sí solo — `cost_status` es lo que lo hace posible.
+- `cost_micro_usd`: entero en micro-dólares (Constitución III); su valor está determinado por `cost_status`, sin ambigüedad de "0 o null":
+  - `cost_status = calculado` → el costo calculado, entero ≥ 0.
+  - `cost_status = sin_costo` → siempre `0` — un cero legítimo, nunca `null`.
+  - `cost_status = no_calculable` → siempre `null` — nunca `0`, que se confundiría con `sin_costo` (FR-043: nunca reportar como cero lo que no se pudo calcular).
 - `latency_ms`: SIEMPRE poblado, incluso si la fase falló o no tuvo costo (Constitución IV).
 - `started_at_offset_ms`: desplazamiento desde el inicio de la petición — permite dibujar la cascada de tiempos sin recalcular nada en el frontend.
 - `seq`: orden de ejecución dentro de la petición.
 - `pricing_version`: versión de `pricing.yaml` vigente al momento de la llamada (Constitución VIII).
 
 **Regla de cuadre (Constitución IV, SC-005)**: `Σ(phase_events.latency_ms de una petición)` incluyendo `otros` DEBE igualar el reloj de pared total de esa petición con margen < 5 ms. `phase` = `otros` se calcula al cerrar la petición como `reloj_de_pared_total − Σ(fases medidas)` (decisión de diseño #5), nunca se mide directamente.
+
+**Propagación de `cost_status` a `Cost.calculable` (contracts/api.md)**: `Cost.calculable` no se persiste — se deriva al construir la respuesta de una consulta, agregando las `phase_events` de ese `query_id`. Es `false` si al menos una de esas filas tiene `cost_status = no_calculable`; es `true` en caso contrario (incluidas las peticiones donde todas las fases relevantes son `sin_costo`). Cuando es `false`, `Cost.total_usd` (y el `cost_micro_usd` correspondiente en `query_log`) es la suma únicamente de las fases con `cost_status` en `{calculado, sin_costo}` — un total explícitamente parcial, nunca completado con una estimación por la fase faltante; `calculable = false` es la señal que le dice al consumidor de la API que ese total no es completo. La fila de `breakdown` de la fase `no_calculable` lleva `usd: null`, consistente con la regla de `cost_micro_usd` de arriba.
+
+**El mismo problema un nivel más arriba (`query_log.cost_micro_usd`)**: leído aislado, `query_log.cost_micro_usd` hereda la misma ambigüedad — puede ser un total parcial (porque excluyó fases `no_calculable`) indistinguible de uno completo. Se resuelve sin agregar una columna de estado a `query_log`: ningún agregado histórico (CLI `costs`, ver `contracts/cli.md`) lee `query_log.cost_micro_usd` directamente — siempre agrega sobre `phase_events` (`SUM(cost_micro_usd) WHERE query_id IS NOT NULL`, que ya excluye por construcción las filas `no_calculable` por ser `null`) y cuenta, contra la misma tabla, cuántas consultas distintas tienen al menos una fase `cost_status = no_calculable` (`COUNT(DISTINCT query_id) WHERE cost_status = 'no_calculable'`), para poder decir cuántas del histórico son parciales en vez de devolver solo un número. Se prefiere esta vía sobre añadir una columna de estado a `query_log` porque mantiene a `phase_events` como la única fuente de verdad de costos (Constitución IV: "nunca hay un segundo cálculo divergente") — una columna derivada en `query_log` sería un segundo lugar donde ese estado podría, en principio, desalinearse de `phase_events`; un agregado que siempre consulta `phase_events` no tiene nada que pueda desalinearse.
+
+## Historial de tarifas — resolución de `pricing_version`
+
+`phase_events.pricing_version` solo es útil si esa versión se puede resolver más tarde, y solo si resuelve a los precios correctos. Como `config/pricing.yaml` es un archivo único y mutable (Constitución X: la fuente de verdad viva de la tarifa *vigente*), hay dos riesgos distintos: (1) que la versión apunte a nada — ya no existe en ningún archivo —, y (2) que apunte a algo que existe pero ya no coincide con lo que realmente se usó, porque el operador editó precios sin declarar una versión nueva. El segundo riesgo es peor que el primero: el primero es detectable (falta el dato); el segundo es silenciosamente falso (el dato está, y está mal).
+
+**Mecanismo**: `pricing_version` NUNCA es un valor que el operador declare a mano dentro de `pricing.yaml` — `config.py` lo deriva automáticamente como un hash (SHA-256) del contenido canónico completo del archivo (tabla de precios + `consulted_date`), recalculado en cada carga. Esto hace estructuralmente imposible el error de "editar precios y olvidar subir la versión": si el contenido cambia, el hash cambia solo, sin que nadie tenga que acordarse; si el contenido no cambia, el hash es idéntico y sigue apuntando al mismo snapshot ya existente. Dos contenidos distintos no pueden compartir versión, y el mismo contenido nunca genera dos versiones distintas.
+
+La tabla `pricing_snapshots` guarda una fila por cada hash visto — `pricing_version` (PK, el hash), `consulted_date`, `pricing_json` (serialización completa de la tabla de precios en ese momento) y `captured_at`. `config.py`, en cada carga: si el hash no existe todavía en `pricing_snapshots`, inserta la fila con el contenido íntegro recién leído. Como salvaguarda adicional — no porque el hash lo requiera en el caso normal, sino para que ningún caso extremo (edición manual de la tabla, un bug de serialización) pase en silencio — si el hash **sí** existe ya, `config.py` compara el contenido recién leído contra el `pricing_json` almacenado; si difieren, la carga falla de forma ruidosa (excepción que detiene el arranque o el comando de operador) en vez de continuar como si el snapshot fuera correcto.
+
+Así, cualquier `pricing_version` referenciada desde `phase_events` es resoluble indefinidamente y su contenido está garantizado por construcción, incluso después de que `pricing.yaml` cambie muchas veces, y el recálculo histórico desde unidades crudas (Constitución III) tiene con qué tabla de precios correcta recalcular.
+
+`config/pricing.yaml` sigue siendo la única fuente de verdad para la tarifa *vigente* (Constitución X); `pricing_snapshots` es un historial derivado de ella, generado y verificado automáticamente, nunca editado a mano.
 
 ## Esquema de atributos — enums cerrados (Constitución VI)
 
@@ -107,7 +132,7 @@ descripcion      texto de 30 a 60 palabras en español
 | Archivo | Contenido | Consumido por |
 |---|---|---|
 | `sources.yaml` | Lista de 3-5 tiendas y URL de categoría objetivo por tienda | Módulo 0 (adquisición) |
-| `pricing.yaml` | Tabla de precios por modelo/unidad + fecha de consulta a la página de precios de Bedrock | Capa de `metering` (todas las fases con costo) |
+| `pricing.yaml` | Tabla de precios por modelo/unidad + fecha de consulta a la página de precios de Bedrock | Capa de `metering` (todas las fases con costo); cada carga puebla `pricing_snapshots` (ver "Historial de tarifas") |
 | `attributes.yaml` | Enums cerrados de la sección anterior | Módulo 1 (validación de enriquecimiento) |
 | `models.yaml` | Identificador de modelo por slot (los 5 de research.md), pesos de fusión de vectores por modo (decisión #1), umbral de confianza de descomposición, umbral mínimo de similitud, umbral de distancia de pHash para dedup | Todos los módulos que llaman un modelo o hacen búsqueda |
 
