@@ -23,7 +23,9 @@ Ejecuta el Módulo 0 completo — User Story 1.
 **Salida** (Reporte de adquisición, entidad del spec): al finalizar, imprime:
 - productos intentados, incorporados y descartados con motivo por producto descartado (FR-011)
 - por cada dominio abandonado por bloqueo, el motivo (FR-007)
-- si el total incorporado es menor a 300: una advertencia explícita indicando cuántos faltan y de qué tiendas se obtuvo menos de lo esperado (FR-012) — la corrida **no** falla con código de salida de error solo por no alcanzar el mínimo; el criterio de "válida" es de negocio (advertencia visible), no un fallo de proceso. El formato exacto de salida (texto plano vs JSON) se decide en `/speckit-tasks`.
+- si el total incorporado es menor a 300: una advertencia explícita indicando cuántos faltan y de qué tiendas se obtuvo menos de lo esperado (FR-012) — la corrida **no** falla con código de salida de error solo por no alcanzar el mínimo; el criterio de "válida" es de negocio (advertencia visible), no un fallo de proceso.
+
+El reporte se imprime en **texto plano** legible por humano, no JSON: es un comando de operador ejecutado interactivamente (CLAUDE.md) y ningún consumidor programático está declarado en el spec — texto plano es la forma más simple que cumple FR-011/FR-012 sin comprometerse a un esquema de salida que nadie más consume.
 
 **Código de salida**: `0` en un cierre normal (incluso con advertencia de volumen insuficiente); distinto de `0` solo ante un fallo real del proceso (p. ej. `sources.yaml` inválido).
 
@@ -43,7 +45,7 @@ Ejecuta el Módulo 2 — construye/reconstruye los vectores del catálogo.
 
 **Entrada**: productos con fila en `attributes`.
 
-**Comportamiento**: genera los dos vectores por producto (imagen, texto enriquecido), los guarda como BLOB en `embeddings`. No requiere reiniciar el backend para que los nuevos vectores queden disponibles en memoria — o si lo requiere, el comando lo indica explícitamente al terminar (decisión de implementación en `/speckit-tasks`).
+**Comportamiento**: genera los dos vectores por producto (imagen, texto enriquecido), los guarda como BLOB en `embeddings`. **Sí requiere reiniciar el backend**: data-model.md especifica que las matrices numpy se cargan a memoria "al arrancar" — no hay recarga en caliente del índice en ningún punto de este plan, y añadir un endpoint de recarga sería una funcionalidad nueva no pedida. El comando lo indica explícitamente en su último mensaje de salida.
 
 **Salida**: conteo de vectores generados, dimensión y versión de modelo usada.
 
@@ -55,7 +57,7 @@ Ejecuta el Módulo 5 — User Story 6. Cubre FR-034, FR-035.
 
 **Comportamiento**: corre cada consulta de referencia contra el pipeline real de búsqueda (mismo camino que `POST /api/search`), compara los resultados obtenidos contra los esperados.
 
-**Salida**: la métrica de acierto agregada, y — para poder comparar contra la corrida anterior (FR-035) — la corrida queda registrada (archivo con timestamp o tabla ligera, a decidir en `/speckit-tasks`) para que una ejecución posterior pueda mostrar el delta.
+**Salida**: la métrica de acierto agregada, y — para poder comparar contra la corrida anterior (FR-035) — la corrida queda registrada como un **archivo JSON con timestamp en `back/data/eval_runs/`** (dentro del volumen persistente de datos, Constitución IX), no una tabla nueva de SQLite: data-model.md ya cerró el esquema en seis tablas, y el historial de corridas de evaluación es un artefacto de iteración de prompts, no un dato de catálogo ni de costo por consulta — no encaja en ninguno de los dos buckets que la Constitución V exige mantener separados. Antes de escribir la corrida nueva, el comando lee el archivo más reciente del directorio para mostrar el delta.
 
 ## `costs`
 

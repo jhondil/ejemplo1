@@ -15,23 +15,33 @@ GET /api/products?limit=60&offset=0
 
 Búsqueda por texto libre — User Story 2. Cubre FR-018 a FR-024.
 
+**Transporte** (FR-056): la respuesta es `Content-Type: application/x-ndjson` — un objeto JSON por línea, exactamente dos líneas, sin infraestructura de streaming adicional (sin SSE, sin conexión persistente). Cada línea se envía (`flush`) en cuanto está lista:
+
 ```
 POST /api/search
   { query: string }
-  -> { interpretation: string, is_metaphor: bool,
-       confidence: float,
-       status: 'ok' | 'needs_clarification' | 'low_confidence_results',
+
+  -> línea 1, tan pronto termina la descomposición:
+     { part: 'interpretation', interpretation: string, is_metaphor: bool, confidence: float }
+
+  -> línea 2, al terminar el resto del pipeline:
+     { part: 'result', status: 'ok' | 'needs_clarification' | 'low_confidence_results',
        clarification: string | null,
        items: [ProductCard],
        cost: Cost, timing: Timing }
+
+  -> línea 2, alternativa si algo falla después de enviar la línea 1:
+     { part: 'error', error: string, message: string, cost: Cost | null, request_id: string }
 ```
 
-**Ramas de estado** (Constitución VII / FR-022 / FR-023):
+El cliente distingue cada parte por el campo `part` — nunca por el orden ni por la forma. La línea 1 se envía siempre, en las tres ramas de `status`, porque `interpretation`/`is_metaphor`/`confidence` ya existen en cuanto termina la descomposición, incluso cuando el resultado final va a ser `needs_clarification`. El cliente DEBE leer el cuerpo de forma incremental (p. ej. `response.body.getReader()`) — nunca `response.json()` sobre el cuerpo completo: eso cumpliría la forma del contrato pero no el propósito de FR-056, porque la interpretación llegaría a tiempo pero se renderizaría tarde igual.
+
+**Ramas de estado** (Constitución VII / FR-022 / FR-023), en la línea 2:
 - `needs_clarification`: la confianza de la descomposición está bajo el umbral configurado (`config/models.yaml`). `clarification` trae la pregunta concreta; `items` viene vacío. No se ejecuta recuperación.
 - `low_confidence_results`: la descomposición fue suficientemente confiable pero ningún candidato supera el umbral mínimo de similitud. `items` viene vacío; el frontend antepone un aviso.
 - `ok`: camino normal, `items` trae hasta 20 resultados ordenados por relevancia (FR-024).
 
-`interpretation` se transmite tan pronto está disponible (FR-056), antes de que el resto de la consulta termine — el detalle de transporte (SSE/streaming HTTP) se decide en `/speckit-tasks`, este contrato solo fija que el campo existe y su semántica.
+Errores después de la línea 1: ver §Contrato de error único → "Errores dentro de una respuesta ya en streaming".
 
 ## `POST /api/similar`
 
@@ -45,24 +55,43 @@ POST /api/similar
 
 `items` nunca incluye `product_id` (exclusión del producto de origen, FR-025).
 
+Respuesta única (no fragmentada) — no hay campo que streamear aquí. Errores (`product_id` inexistente, modelo no disponible/timeout/limitado por tasa): ver §Contrato de error único, código HTTP normal con el cuerpo `Error`.
+
+**¿Necesita un `status` como `low_confidence_results`?** No. A diferencia de la búsqueda por texto o el refinamiento, `similar` no describe una intención abierta que el catálogo podría no satisfacer — parte de un producto que ya existe en el catálogo y ordena el resto del catálogo por cercanía a ese producto. Con el mínimo de 300 productos que exige FR-012, siempre hay al menos otro producto que rankear, así que "no hay nada parecido" no es un estado alcanzable de la misma manera que en una búsqueda de texto libre. Este endpoint siempre devuelve su top-K por similitud, sin piso de calidad — un match débil en el fondo de la lista sigue siendo información válida en un contexto de "quizás te interese", a diferencia de un resultado de búsqueda que no corresponde a lo que el comprador pidió. Ningún FR ni criterio de aceptación de User Story 3 exige lo contrario.
+
 ## `POST /api/refine`
 
 Refinamiento conversacional — User Story 4. Cubre FR-026 a FR-031.
+
+**Transporte**: mismo mecanismo NDJSON de dos líneas que `POST /api/search` — FR-056 aplica igual aquí: `interpretation` está disponible en cuanto se traduce la instrucción, antes de reembeber y buscar.
 
 ```
 POST /api/refine
   { product_id: int | null,
     refinements: [Refinement],
     instruction: string }
-  -> { interpretation: string,
+
+  -> línea 1, tan pronto se traduce la instrucción:
+     { part: 'interpretation', interpretation: string }
+
+  -> línea 2, al terminar el resto del pipeline:
+     { part: 'result', status: 'ok' | 'not_interpretable' | 'low_confidence_results',
        refinements: [Refinement],
+       modifiable_attributes: [ModifiableAttribute] | null,
        items: [ProductCard],
        cost: Cost, timing: Timing }
+
+  -> línea 2, alternativa si algo falla después de la línea 1:
+     { part: 'error', error: string, message: string, cost: Cost | null, request_id: string }
 ```
 
 - `product_id: null` es el estado "producto de origen soltado" (FR-030) — la búsqueda continúa solo con `refinements`.
-- Cuando la instrucción no es interpretable (FR-031): `interpretation` describe el problema y `refinements` se devuelve igual a como llegó (sin cambios) más un campo adicional con las características modificables — forma exacta a definir en `/speckit-tasks` junto con el schema Pydantic de error.
+- `status: 'not_interpretable'` (FR-031): la línea 1 (`interpretation`) ya describe el problema en lenguaje natural; `refinements` se devuelve igual a como llegó, sin cambios; `items` refleja los resultados de los `refinements` tal como llegaron, sin aplicar la instrucción no interpretada, para que la grilla no se vacíe solo porque una instrucción no se entendió.
+- `status: 'low_confidence_results'` (FR-023, Constitución VII — mismo significado que en `POST /api/search`, mismo nombre de valor a propósito): la instrucción sí se tradujo correctamente — la línea 1 ya lo refleja —, la búsqueda se ejecutó con los `refinements` actualizados, pero ningún candidato superó el umbral mínimo de similitud. `refinements` incluye el refinamiento recién traducido: se aplicó de verdad, así que su chip debe aparecer y el comprador puede quitarlo para relajar la búsqueda; `items` viene vacío. Refinar estrecha el catálogo con cada instrucción — no es un caso de borde: sobre unos cientos de productos, un par de refinamientos acumulados agota los candidatos con facilidad.
+- `modifiable_attributes`: `null` cuando `status` es `'ok'` o `'low_confidence_results'` — poblado únicamente en `'not_interpretable'`, porque solo ahí tiene sentido decirle al comprador qué sí se puede modificar.
 - Quitar un refinamiento (FR-029) es responsabilidad del frontend: reenvía `refinements` sin el elemento quitado: el backend siempre recalcula desde el arreglo recibido, nunca mantiene estado de refinamientos entre peticiones.
+
+Errores después de la línea 1: ver §Contrato de error único.
 
 ## `GET /api/costs/session`
 
@@ -105,12 +134,39 @@ ProductCard  { id: int, title: string, price: float, currency: string,
 
 Refinement   { label: string, field: string, value: string,
                kind: 'attribute' | 'filter' }
+
+ModifiableAttribute { field: string, label: string }
 ```
 
 `Cost.calculable = false` es la representación del estado "no calculable" (FR-043): cuando ocurre, `usd`/`pct_of_total` de la(s) fase(s) afectada(s) van `null`, nunca `0`.
 
 Las respuestas de `/api/search`, `/api/similar` y `/api/refine` incluyen siempre `cost` y `timing` con estas formas — es lo que le permite al frontend actualizar el panel de costos automáticamente tras cualquier operación (User Story 5, Flujo 4 del documento fuente).
 
-## Errores transversales
+## Contrato de error único
 
-No cubiertos explícitamente por el documento fuente — a definir el detalle exacto (códigos HTTP, forma del cuerpo de error) en `/speckit-tasks`: qué pasa ante un `product_id` inexistente en `/api/similar` o `/api/refine`, y ante fallos de infraestructura (Bedrock no disponible, timeout). El contrato mínimo que sí es normativo por la constitución: una llamada a modelo que falla tras consumir tokens igual se refleja en `phase_events` y por tanto en el `cost` que eventualmente se reporte (Constitución IV), incluso si la petición HTTP termina en error.
+Toda la API — `/api/products`, `/api/search`, `/api/similar`, `/api/refine`, `/api/costs/session` — devuelve el mismo cuerpo de error ante cualquier fallo. Ningún endpoint inventa el suyo.
+
+```
+Error { error: string, message: string, cost: Cost | null, request_id: string }
+```
+
+- `error`: código cerrado, uno de `malformed_request | product_not_found | model_unavailable | model_timeout | model_throttled`.
+- `message`: texto en español, seguro de mostrar al comprador u operador tal cual.
+- `cost`: el objeto `Cost` (misma forma que en el resto de la API) reconstruido con lo que sí llegó a registrarse en `phase_events` para esta petición antes de fallar. `null` únicamente cuando la petición nunca alcanzó ninguna fase facturable (`malformed_request`, `product_not_found`) — nunca `null` para `model_unavailable`/`model_timeout` si alguna fase previa de la misma petición ya se había registrado y facturado. Esta es la aplicación literal de la Constitución IV a nivel de respuesta HTTP: una llamada que falla tras consumir tokens igual cuesta, y el cliente lo ve aunque la petición termine en error.
+- `request_id`: correlaciona con `query_log`/`phase_events` para diagnóstico — el mismo id que, de haber tenido éxito, habría sido la fila de `query_log`.
+
+| HTTP | `error` | Cuándo | `cost` |
+|---|---|---|---|
+| 422 | `malformed_request` | El cuerpo de la petición no cumple el schema Pydantic — nunca se ejecuta nada facturable | `null` |
+| 404 | `product_not_found` | `product_id` en `/api/similar` o `/api/refine` no existe en `products` — se verifica antes de llamar a cualquier modelo | `null` |
+| 502 | `model_unavailable` | El proveedor de modelo respondió con error, está inalcanzable, o rechaza las credenciales | reconstruido desde los `phase_events` de esta petición hasta el punto de falla |
+| 504 | `model_timeout` | El proveedor de modelo no respondió dentro del tiempo configurado | reconstruido desde los `phase_events` de esta petición hasta el punto de falla |
+| 429 | `model_throttled` | El proveedor de modelo rechazó la llamada por límite de tasa, **después de agotar los reintentos internos del adaptador Bedrock** | reconstruido desde los `phase_events` de esta petición hasta el punto de falla |
+
+`422` es el código nativo de FastAPI para fallos de validación de request. Para que **todos** los errores respeten esta única forma — incluidos los que FastAPI genera solo, sin pasar por la lógica de un router —, el backend registra manejadores de excepciones globales que reformatean `RequestValidationError` y las excepciones tipadas de la capa Bedrock/`product_not_found` (y cualquier excepción no capturada) al `Error` de arriba antes de responder. Sin esos manejadores, un fallo de validación saldría con el cuerpo por defecto de FastAPI (`{"detail": [...]}`), rompiendo la promesa de "un solo contrato" en el primer caso real que ocurra.
+
+**Dónde vive el reintento ante `throttling`**: exclusivamente en la capa de adaptadores Bedrock (`back/app/services/bedrock/client.py`) — backoff exponencial con un tope de intentos, antes de que la excepción de throttling llegue a cualquier router. `model_throttled` es lo que el cliente de la API ve únicamente cuando esos reintentos internos se agotan; ningún router ni endpoint vuelve a reintentar por su cuenta — hacerlo ahí también duplicaría tanto la espera como el costo de reintentar en dos capas distintas.
+
+### Errores dentro de una respuesta ya en streaming (`POST /api/search`, `POST /api/refine`)
+
+Estos dos endpoints empiezan a transmitir el cuerpo antes de saber si el resto de la operación va a tener éxito — el código de estado HTTP ya quedó fijado en `200` en cuanto se envía la línea 1, y un fallo posterior no puede convertirse en un `502`/`504` real porque los encabezados ya salieron. En ese caso el error se transmite como la línea 2 del cuerpo, con la misma forma `Error` de arriba, bajo el discriminador `part: 'error'` en vez de `part: 'result'`. Si el fallo ocurre *antes* de enviar la línea 1 (p. ej. la propia descomposición o traducción falla), sí se responde con el código HTTP normal de la tabla — la petición nunca llegó a comprometerse a un `200`.
