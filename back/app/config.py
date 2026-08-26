@@ -22,7 +22,7 @@ from typing import Literal
 import yaml
 from pydantic import BaseModel, Field, model_validator
 
-from app.exceptions import PricingIntegrityError
+from app.exceptions import PricingIntegrityError, PricingSlotMismatchError
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
@@ -243,7 +243,13 @@ def register_pricing_snapshot(
     con el guardado; si difieren, falla de forma ruidosa (`PricingIntegrityError`)
     en vez de continuar como si el snapshot fuera correcto — salvaguarda
     contra un caso extremo (edición manual de la tabla, bug de
-    serialización), no porque el hash lo requiera en el caso normal."""
+    serialización), no porque el hash lo requiera en el caso normal.
+
+    Deliberadamente NO hace `commit()`: la conexión la abrió quien llama, y
+    es quien decide cuándo confirmar la transacción — normalmente junto con
+    el resto de su propio trabajo de la corrida (p. ej. `acquire`/`enrich`
+    procesando en lote), para que este INSERT nunca confirme por su cuenta
+    trabajo a medias de una transacción más grande que todavía no terminó."""
     canonical = pricing.canonical_json()
     row = conn.execute(
         "SELECT pricing_json FROM pricing_snapshots WHERE pricing_version = ?",
@@ -255,24 +261,44 @@ def register_pricing_snapshot(
             "VALUES (?, ?, ?)",
             (pricing_version, pricing.consulted_date.isoformat(), canonical),
         )
-        conn.commit()
         return
     if row["pricing_json"] != canonical:
         raise PricingIntegrityError(pricing_version)
 
 
+def _validate_pricing_matches_slots(models: ModelsConfig, pricing: PricingConfig) -> None:
+    """Todo slot declarado en `models.yaml` debe tener tarifa en
+    `pricing.yaml`, y toda tarifa declarada en `pricing.yaml` debe
+    corresponder a un slot declarado en `models.yaml` — correspondencia
+    exacta entre ambos conjuntos de claves. Sin esto, un error de tipeo en
+    un nombre de slot se disfraza de `no_calculable` (una decisión válida
+    de Constitución VII) en vez de mostrarse como lo que es: un archivo de
+    configuración mal escrito."""
+    slots_declarados = set(models.slots.keys())
+    slots_con_tarifa = set(pricing.rates.keys())
+    slots_sin_tarifa = slots_declarados - slots_con_tarifa
+    claves_sin_slot = slots_con_tarifa - slots_declarados
+    if slots_sin_tarifa or claves_sin_slot:
+        raise PricingSlotMismatchError(slots_sin_tarifa, claves_sin_slot)
+
+
 def load_config(
     conn: sqlite3.Connection | None = None, config_dir: Path = CONFIG_DIR
 ) -> AppConfig:
-    """Punto único de entrada: carga y valida los cuatro YAML, deriva
-    `pricing_version`, y — si se pasa una conexión abierta — la registra o
-    verifica en `pricing_snapshots` (T013). Sin conexión, calcula igual el
-    hash pero no deja rastro histórico; útil para validar solo el YAML
-    (p. ej. en un smoke test) sin depender de la base de datos."""
+    """Punto único de entrada: carga y valida los cuatro YAML, verifica que
+    `pricing.yaml` y `models.yaml` declaren exactamente los mismos slots, y
+    deriva `pricing_version`. Si se pasa una conexión abierta, registra o
+    verifica ese hash en `pricing_snapshots` (T013) — pero **no hace
+    `commit()`**: la transacción sigue bajo control de quien abrió y pasó
+    esa conexión, igual que documenta `register_pricing_snapshot()`. Sin
+    conexión, calcula igual el hash pero no deja rastro histórico; útil
+    para validar solo el YAML (p. ej. en un smoke test) sin depender de la
+    base de datos."""
     sources = load_sources(config_dir)
     pricing = load_pricing(config_dir)
     attributes = load_attributes(config_dir)
     models = load_models(config_dir)
+    _validate_pricing_matches_slots(models, pricing)
     pricing_version = compute_pricing_version(pricing)
     if conn is not None:
         register_pricing_snapshot(conn, pricing, pricing_version)

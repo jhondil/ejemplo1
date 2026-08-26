@@ -16,6 +16,30 @@ class ModelThrottledError(Exception):
     pass
 
 
+class PricingSlotMismatchError(Exception):
+    """Los slots declarados en `models.yaml` y las claves de `rates` en
+    `pricing.yaml` no coinciden exactamente. Sin esta verificación, un
+    error de tipeo en un nombre de slot hace que `PricingConfig.rate_for()`
+    devuelva `None` en silencio y el costo de ese slot salga
+    `no_calculable` como si fuera una decisión legítima (Constitución VII)
+    en vez de un archivo de configuración mal escrito — dos cosas
+    distintas que esta excepción evita confundir."""
+
+    def __init__(self, slots_sin_tarifa: set, claves_sin_slot: set):
+        self.slots_sin_tarifa = slots_sin_tarifa
+        self.claves_sin_slot = claves_sin_slot
+        partes = []
+        if slots_sin_tarifa:
+            partes.append(
+                f"slots de models.yaml sin tarifa en pricing.yaml: {sorted(slots_sin_tarifa)}"
+            )
+        if claves_sin_slot:
+            partes.append(
+                f"claves de pricing.yaml sin slot en models.yaml: {sorted(claves_sin_slot)}"
+            )
+        super().__init__("models.yaml y pricing.yaml no cuadran — " + "; ".join(partes))
+
+
 class PricingIntegrityError(Exception):
     """El contenido de `pricing.yaml` no coincide con el snapshot ya
     guardado en `pricing_snapshots` para su `pricing_version` (mismo hash,

@@ -49,13 +49,19 @@ CREATE TABLE IF NOT EXISTS embeddings (
 CREATE TABLE IF NOT EXISTS query_log (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     mode TEXT NOT NULL CHECK (mode IN ('texto', 'similares', 'refinar')),
-    query TEXT NOT NULL,
+    query TEXT,
+    source_product_id INTEGER REFERENCES products (id),
     decomposed_json TEXT,
     retrieved_ids TEXT,
     reranked_ids TEXT,
     latency_ms INTEGER,
     cost_micro_usd INTEGER,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+    CHECK (
+        (mode = 'texto' AND query IS NOT NULL AND source_product_id IS NULL)
+        OR (mode = 'similares' AND query IS NULL AND source_product_id IS NOT NULL)
+        OR (mode = 'refinar' AND query IS NOT NULL)
+    )
 );
 
 CREATE TABLE IF NOT EXISTS phase_events (

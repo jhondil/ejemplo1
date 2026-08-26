@@ -10,12 +10,15 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from app.config import load_config
+from app.db import get_connection
 from app.exceptions import (
     ModelThrottledError,
     ModelTimeoutError,
     ModelUnavailableError,
     ProductNotFoundError,
 )
+from app.services.metering.response import exception_to_error
 
 logger = logging.getLogger("app")
 
@@ -24,6 +27,15 @@ IMAGES_DIR = DATA_DIR / "images"
 IMAGES_DIR.mkdir(parents=True, exist_ok=True)
 
 FRONTEND_ORIGIN = os.environ.get("FRONTEND_ORIGIN", "http://localhost:5173")
+
+# Conexión y configuración compartidas por los manejadores de excepción
+# globales (T021 conecta aquí la reconstrucción real de `cost`). Los routers
+# de bloques posteriores reciben esta misma conexión y config — no abren la
+# suya propia — para que `pricing_version` y el estado de `phase_events`
+# sean siempre los mismos que ve el manejador de errores de una petición.
+db_conn = get_connection()
+app_config = load_config(db_conn)
+db_conn.commit()
 
 app = FastAPI(title="Copiloto de Búsqueda Semántica de Ropa")
 
@@ -59,6 +71,21 @@ def _error_response(status_code: int, error: str, message: str, request_id: str)
     return JSONResponse(status_code=status_code, content=body.model_dump())
 
 
+def _error_response_for_exception(request: Request, exc: Exception, request_id: str) -> JSONResponse:
+    """Delegan aquí `model_unavailable`/`model_timeout`/`model_throttled`/
+    `internal_error`: los cuatro casos donde `cost` debe reconstruirse desde
+    `phase_events` en vez de ir siempre `null` (contracts/api.md §Contrato
+    de error único). `request.state.query_id` todavía no lo puebla ningún
+    router de este bloque — los routers de streaming (Bloques 8-9) lo hacen
+    como su primera acción (T064); hasta entonces esto se resuelve a `None`
+    y `cost` sale `null`, igual que hoy."""
+    query_id = getattr(request.state, "query_id", None)
+    status_code, error_body = exception_to_error(
+        exc, conn=db_conn, query_id=query_id, request_id=request_id, pricing=app_config.pricing
+    )
+    return JSONResponse(status_code=status_code, content=error_body)
+
+
 @app.exception_handler(RequestValidationError)
 async def handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     request_id = _request_id(request)
@@ -79,41 +106,28 @@ async def handle_product_not_found(request: Request, exc: ProductNotFoundError) 
 async def handle_model_unavailable(request: Request, exc: ModelUnavailableError) -> JSONResponse:
     request_id = _request_id(request)
     logger.error("model_unavailable request_id=%s", request_id, exc_info=exc)
-    return _error_response(
-        502,
-        "model_unavailable",
-        "El proveedor de modelo no está disponible en este momento.",
-        request_id,
-    )
+    return _error_response_for_exception(request, exc, request_id)
 
 
 @app.exception_handler(ModelTimeoutError)
 async def handle_model_timeout(request: Request, exc: ModelTimeoutError) -> JSONResponse:
     request_id = _request_id(request)
     logger.error("model_timeout request_id=%s", request_id, exc_info=exc)
-    return _error_response(
-        504, "model_timeout", "El proveedor de modelo tardó demasiado en responder.", request_id
-    )
+    return _error_response_for_exception(request, exc, request_id)
 
 
 @app.exception_handler(ModelThrottledError)
 async def handle_model_throttled(request: Request, exc: ModelThrottledError) -> JSONResponse:
     request_id = _request_id(request)
     logger.warning("model_throttled request_id=%s", request_id)
-    return _error_response(
-        429,
-        "model_throttled",
-        "El proveedor de modelo está limitando la tasa de peticiones. Intenta de nuevo en unos segundos.",
-        request_id,
-    )
+    return _error_response_for_exception(request, exc, request_id)
 
 
 @app.exception_handler(Exception)
 async def handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     request_id = _request_id(request)
     logger.exception("internal_error request_id=%s", request_id)
-    message = f"Ocurrió un error inesperado. Si persiste, repórtalo con este identificador: {request_id}"
-    return _error_response(500, "internal_error", message, request_id)
+    return _error_response_for_exception(request, exc, request_id)
 
 
 @app.get("/health")
