@@ -10,6 +10,7 @@ control de transacción es de quien abre la conexión. Ninguna función de este
 módulo hace `commit()`.
 """
 
+import logging
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -18,6 +19,8 @@ from dataclasses import dataclass
 
 from app.config import PricingConfig, UnitRate
 from app.services.bedrock.usage import UsageRecord
+
+logger = logging.getLogger(__name__)
 
 # Fases sin llamada a modelo (búsqueda vectorial local, la fase residual
 # `otros`) no tienen `executor` de negocio propio — se registran bajo este
@@ -122,37 +125,85 @@ def instrument(
                          request_started_at=t0) as event:
             body = bedrock_client.invoke_model(model_id=model_id, body=...)
             event.set_usage(normalize_claude_usage(body))
+
+    Dos garantías de robustez, ninguna de las cuales debe poder producir un
+    estado roto indistinguible de uno legítimo:
+
+    1. Si el bloque `with` termina SIN excepción, declaró `pricing_slot`
+       (la fase sí llama a un modelo) y nadie llamó `event.set_usage()`,
+       eso es un bug de código — no "el proveedor no reportó uso" — y
+       `instrument()` falla ruidosamente (`RuntimeError`) después de dejar
+       igual la fila en `phase_events` (`no_calculable`, consistente con
+       Constitución IV). Si el bloque SÍ terminó con excepción, `usage is
+       None` sigue siendo el resultado legítimo — la llamada nunca llegó a
+       reportar nada — y no se lanza nada adicional.
+    2. Si el propio `INSERT` a `phase_events` falla, nunca reemplaza a una
+       excepción que ya venía propagándose desde el bloque `with` — se
+       registra en los logs y se deja pasar la excepción original. Si no
+       había ninguna excepción en camino, el fallo del `INSERT` sí se
+       propaga (es el único error real de esa operación).
     """
     event = MeteringEvent()
     phase_started_at = time.monotonic()
+    phase_failed = False
     try:
         yield event
+    except BaseException:
+        phase_failed = True
+        raise
     finally:
         latency_ms = _elapsed_ms(phase_started_at)
         offset_ms = round((phase_started_at - request_started_at) * 1000)
         cost_status, cost_micro_usd, unit_kind, units_in, units_out = _resolve_cost(
             pricing=pricing, pricing_slot=pricing_slot, usage=event.usage
         )
-        conn.execute(
-            "INSERT INTO phase_events "
-            "(query_id, seq, phase, executor, units_in, units_out, unit_kind, "
-            " cost_micro_usd, cost_status, latency_ms, started_at_offset_ms, pricing_version) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (
+        try:
+            conn.execute(
+                "INSERT INTO phase_events "
+                "(query_id, seq, phase, executor, units_in, units_out, unit_kind, "
+                " cost_micro_usd, cost_status, latency_ms, started_at_offset_ms, pricing_version) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    query_id,
+                    seq,
+                    phase,
+                    executor,
+                    units_in,
+                    units_out,
+                    unit_kind,
+                    cost_micro_usd,
+                    cost_status,
+                    latency_ms,
+                    offset_ms,
+                    pricing_version,
+                ),
+            )
+        except Exception:
+            logger.exception(
+                "No se pudo escribir phase_events (phase=%s, query_id=%s, seq=%s) — "
+                "este evento de instrumentación se perdió.",
+                phase,
                 query_id,
                 seq,
-                phase,
-                executor,
-                units_in,
-                units_out,
-                unit_kind,
-                cost_micro_usd,
-                cost_status,
-                latency_ms,
-                offset_ms,
-                pricing_version,
-            ),
-        )
+            )
+            if not phase_failed:
+                # Nada más se está propagando todavía: este fallo de
+                # escritura ES el único error real de esta operación —
+                # no lo silenciamos.
+                raise
+            # Ya hay una excepción real en camino (la del bloque `with`,
+            # relanzada arriba) — un fallo de la propia instrumentación
+            # nunca la reemplaza (ver punto 2 del docstring).
+
+        if not phase_failed and pricing_slot is not None and event.usage is None:
+            raise RuntimeError(
+                f"instrument(): la fase {phase!r} (seq={seq}) terminó sin excepción "
+                f"pero nunca se llamó event.set_usage() pese a declarar "
+                f"pricing_slot={pricing_slot!r}. Esto es un bug de código, no un costo "
+                "no calculable legítimo: todo bloque `with instrument(...)` que recibe "
+                "pricing_slot debe llamar event.set_usage(...) antes de salir, incluso "
+                "con un UsageRecord de unidades None si el proveedor no las reportó."
+            )
 
 
 def close_request_timing(

@@ -140,6 +140,8 @@ Refinement   { label: string, field: string, value: string,
 ModifiableAttribute { field: string, label: string }
 ```
 
+`Timing.pct_of_budget` y `Cost.breakdown[].pct_of_total` están en **puntos porcentuales (0-100)**, nunca en fracción (0-1) — un total igual al presupuesto es `pct_of_budget: 100.0`, no `1.0`. El frontend (Bloque 12-13) consume el valor directamente como porcentaje, sin multiplicar por 100.
+
 `Cost.calculable = false` es la representación del estado "no calculable" (FR-043): cuando ocurre, `usd`/`pct_of_total` de la(s) fase(s) afectada(s) van `null`, nunca `0`.
 
 Las respuestas de `/api/search`, `/api/similar` y `/api/refine` incluyen siempre `cost` y `timing` con estas formas — es lo que le permite al frontend actualizar el panel de costos automáticamente tras cualquier operación (User Story 5, Flujo 4 del documento fuente).
