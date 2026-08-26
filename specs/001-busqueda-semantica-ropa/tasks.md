@@ -30,12 +30,12 @@
 **Depende de**: ninguno
 **Carpetas**: `back/` (raíz, `app/main.py`; NO `app/services/**`, NO `config/*.yaml`, NO `app/cli/**`)
 
-- [ ] T001 Crear la estructura de carpetas de `back/` (`app/`, `app/schemas/`, `app/routers/`, `app/services/`, `app/prompts/`, `app/cli/`, `config/`, `data/`, `tests/{contract,integration,unit}`) según plan.md §Project Structure
-- [ ] T002 Crear `back/pyproject.toml`: metadata, `requires-python`, dependencias (`fastapi`, `uvicorn`, `pydantic`, `boto3` — research.md), grupo `dev` con `pytest`
-- [ ] T003 Fijar `back/.python-version` y ejecutar `uv sync` para generar `back/uv.lock` (Constitución VIII; Restricción técnica "Solo `uv`")
-- [ ] T004 Implementar arranque mínimo de FastAPI en `back/app/main.py`: endpoint de healthcheck, CORS habilitado para el origen de Vite en desarrollo
-- [ ] T005 Montar `back/data/images` como estático servido por FastAPI en `back/app/main.py` (FR-049)
-- [ ] T006 Implementar en `back/app/main.py` los manejadores de excepciones globales que traducen toda excepción esperada a la forma `Error` única de contracts/api.md §Contrato de error único: `RequestValidationError` → `422 malformed_request`; `ProductNotFoundError` → `404 product_not_found`; las excepciones tipadas de la capa Bedrock (no disponible / timeout / throttled agotado, ver T021) → `502`/`504`/`429` con `cost` reconstruido; cualquier excepción no capturada → `500 internal_error`, con un `message` genérico en español (nunca el tipo de excepción ni la traza) y el detalle real registrado en los logs de la aplicación, correlacionado por `request_id`. Cubren de punta a punta las rutas sin streaming (`/api/similar`, `/api/products`, `/api/costs/session`); las rutas en streaming (`/api/search`, `/api/refine`) solo se benefician de estos manejadores si el fallo ocurre antes de la línea 1 — después, el propio código de streaming (T021) resuelve el error inline, porque los encabezados ya se enviaron
+- [X] T001 Crear la estructura de carpetas de `back/` (`app/`, `app/schemas/`, `app/routers/`, `app/services/`, `app/prompts/`, `app/cli/`, `config/`, `data/`, `tests/{contract,integration,unit}`) según plan.md §Project Structure
+- [X] T002 Crear `back/pyproject.toml`: metadata, `requires-python`, dependencias (`fastapi`, `uvicorn`, `pydantic`, `boto3` — research.md), grupo `dev` con `pytest`
+- [X] T003 Fijar `back/.python-version` y ejecutar `uv sync` para generar `back/uv.lock` (Constitución VIII; Restricción técnica "Solo `uv`")
+- [X] T004 Implementar arranque mínimo de FastAPI en `back/app/main.py`: endpoint de healthcheck, CORS habilitado para el origen de Vite en desarrollo
+- [X] T005 Montar `back/data/images` como estático servido por FastAPI en `back/app/main.py` (FR-049)
+- [X] T006 Implementar en `back/app/main.py` los manejadores de excepciones globales que traducen toda excepción esperada a la forma `Error` única de contracts/api.md §Contrato de error único: `RequestValidationError` → `422 malformed_request`; `ProductNotFoundError` → `404 product_not_found`; las excepciones tipadas de la capa Bedrock (no disponible / timeout / throttled agotado, ver T021) → `502`/`504`/`429` con `cost` reconstruido; cualquier excepción no capturada → `500 internal_error`, con un `message` genérico en español (nunca el tipo de excepción ni la traza) y el detalle real registrado en los logs de la aplicación, correlacionado por `request_id`. Cubren de punta a punta las rutas sin streaming (`/api/similar`, `/api/products`, `/api/costs/session`); las rutas en streaming (`/api/search`, `/api/refine`) solo se benefician de estos manejadores si el fallo ocurre antes de la línea 1 — después, el propio código de streaming (T021) resuelve el error inline, porque los encabezados ya se enviaron
 
 **Checkpoint**: `uv run uvicorn app.main:app --reload` levanta, el healthcheck responde, y una petición deliberadamente malformada devuelve el cuerpo `Error`, no el `{"detail": [...]}` por defecto de FastAPI.
 
@@ -63,7 +63,7 @@
 
 **Tareas**: T014–T023
 **Depende de**: Bloque 2. Prerrequisito de 4, 5, 7, 8, 9. El Bloque 6 no lo necesita.
-**Carpetas**: `back/app/services/bedrock/`, `back/app/services/metering/`, `back/tests/unit/`
+**Carpetas**: `back/app/services/bedrock/`, `back/app/services/metering/`, `back/tests/unit/`, `back/app/main.py` (solo para que T021 conecte la reconstrucción real de `cost` en los manejadores de excepción ya existentes de T006 — no para modificar el resto del arranque)
 
 - [ ] T014 Implementar el cliente base de Bedrock Runtime con `boto3` en `back/app/services/bedrock/client.py`, con reintento interno ante *throttling* (backoff exponencial, tope de intentos) antes de propagar — el único lugar del proyecto donde se reintenta una llamada a Bedrock; si los reintentos se agotan, propaga la excepción de throttling sin envolver, para que T006/T021 la traduzcan a `model_throttled` (contracts/api.md §Contrato de error único)
 - [ ] T015 [P] Adaptador de normalización de uso — familia Claude — en `back/app/services/bedrock/adapters/claude.py`: `UsageRecord(units_in, units_out, unit_kind='tokens')` (decisión de diseño #4, Constitución III)
@@ -193,7 +193,7 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 
 **Tareas**: T050–T056
 **Depende de**: Bloque 7
-**Carpetas**: `back/app/services/search/`, `back/app/routers/search.py`, `back/app/schemas/`, `back/tests/contract/`, `back/tests/unit/`
+**Carpetas**: `back/app/services/search/`, `back/app/prompts/`, `back/app/routers/search.py`, `back/app/schemas/`, `back/tests/contract/`, `back/tests/unit/`
 **[US2]**
 
 - [ ] T050 [US2] Implementar los schemas Pydantic de `POST /api/search` en `back/app/schemas/search.py`: un modelo por línea del NDJSON (`SearchInterpretationPart`, `SearchResultPart`) más el `Error` compartido — no un único `response_model`, porque FastAPI no valida un cuerpo NDJSON de varias partes con ese mecanismo (contracts/api.md)
@@ -212,7 +212,7 @@ El conjunto no mide nada si son variantes de la misma consulta fácil. Cinco gru
 
 **Tareas**: T057–T063
 **Depende de**: Bloque 8
-**Carpetas**: `back/app/services/search/`, `back/app/routers/similar.py`, `back/app/routers/refine.py`, `back/tests/contract/`
+**Carpetas**: `back/app/services/search/`, `back/app/prompts/`, `back/app/routers/similar.py`, `back/app/routers/refine.py`, `back/tests/contract/`
 
 - [ ] T057 [US3] Implementar `POST /api/similar` (schema + router) en `back/app/routers/similar.py`: valida que `product_id` exista (404 `product_not_found` del contrato de error único si no) antes de llamar `search()` en modo similares, excluyendo el producto de origen (FR-025)
 - [ ] T058 [US4] Escribir el prompt de traducción de instrucción de refinamiento versionado en `back/app/prompts/refine_v1.md` (Constitución X)
