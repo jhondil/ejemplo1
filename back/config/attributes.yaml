@@ -1,0 +1,87 @@
+# Enums cerrados del esquema de atributos (Constitución VI, FR-014).
+# Extraído literal de data-model.md §Esquema de atributos — no editar sin
+# reflejar el cambio ahí también.
+#
+# Solo los campos verdaderamente cerrados viven aquí. `motivo` y
+# `descripcion` son texto libre acotado (data-model.md lo dice explícito) y
+# por eso NO aparecen en este archivo: no hay enum contra el que validarlos,
+# así que declarar un enum vacío para ellos sería un enum falso, no una
+# ausencia de enum.
+#
+# `color_secundario` reutiliza exactamente los mismos valores que
+# `color_primario` (data-model.md: "mismos valores, o null") — el ancla YAML
+# evita que la lista se declare dos veces y se desincronice con el tiempo.
+
+color_primario: &colores
+  - blanco
+  - negro
+  - gris
+  - beige
+  - cafe
+  - azul_claro
+  - azul_marino
+  - verde_oliva
+  - verde_lima
+  - verde_menta
+  - amarillo
+  - naranja
+  - rojo
+  - vino
+  - rosa
+  - morado
+  - turquesa
+  - multicolor
+
+color_secundario: *colores
+
+patron:
+  - liso
+  - rayas
+  - cuadros
+  - floral
+  - geometrico
+  - tropical
+  - animal_print
+  - tie_dye
+  - abstracto
+  - lunares
+
+tejido:
+  - lino
+  - algodon
+  - popelina
+  - oxford
+  - chambray
+  - seersucker
+  - viscosa
+  - poliester
+  - mezcla
+
+cuello:
+  - clasico
+  - cubano
+  - mao
+  - button_down
+  - solapa
+
+manga:
+  - corta
+  - tres_cuartos
+  - larga
+
+corte:
+  - slim
+  - regular
+  - relaxed
+  - oversize
+
+formalidad:
+  - muy_casual
+  - casual
+  - smart_casual
+  - formal
+
+temporada:
+  - verano
+  - entretiempo
+  - todo_el_ano

@@ -1,0 +1,76 @@
+# Identificadores de modelo (Bedrock), dimensión de embedding, pesos de
+# fusión y umbrales de todo el pipeline (Constitución X, data-model.md
+# §Configuración). Nada de esto se hardcodea en código.
+#
+# PLACEHOLDER en `model_id`: son identificadores de modelo de Bedrock
+# plausibles para la familia/versión que pide research.md, pero deben
+# confirmarse contra el catálogo de modelos habilitado en la cuenta de AWS
+# real antes de la primera llamada (`aws bedrock list-foundation-models` o la
+# consola) — los IDs exactos de Bedrock cambian con el tiempo y por región.
+# Cambiarlos aquí nunca requiere tocar código.
+
+# Nova 2 Multimodal Embeddings ofrece varias dimensiones vía Matryoshka
+# (256/1024/3072). Fijado en 1024 (documento fuente §5, data-model.md
+# §`embeddings`): a esta escala de catálogo (300-1.000 productos) 3072 no
+# aporta mejora perceptible y triplica el almacenamiento, y 256 pierde el
+# matiz que la búsqueda semántica necesita capturar. Cambiar este valor
+# después obliga a reindexar el catálogo completo (Bloque 7) porque los
+# vectores ya guardados quedan en una dimensión distinta a los nuevos.
+embedding_dim: 1024
+
+# Asignación de modelo por slot (research.md §"Asignación de modelo por
+# fase"). Las claves coinciden a propósito con las de `pricing.yaml` y con
+# `phase_events.phase` donde aplica, para poder resolver
+# slot -> model_id -> tarifa sin tabla de traducción intermedia.
+slots:
+  extraccion_html:
+    model_id: "us.anthropic.claude-3-5-haiku-20241022-v1:0"
+  enriquecimiento_visual:
+    model_id: "us.anthropic.claude-3-5-sonnet-20241022-v2:0"
+  descomposicion:
+    model_id: "us.anthropic.claude-3-5-haiku-20241022-v1:0"
+  embedding:
+    model_id: "amazon.nova-2-multimodal-embed-v1:0"
+  rerank:
+    model_id: "cohere.rerank-v3-5:0"
+
+# Fusión ponderada de los dos vectores por producto (decisión de diseño #1,
+# data-model.md §Fusión de vectores). Los tres modos deben sumar 1.0 cada
+# uno; `config.py` lo valida (T011).
+fusion_weights:
+  texto:
+    texto: 0.7
+    imagen: 0.3
+  similares:
+    texto: 0.3
+    imagen: 0.7
+  refinar:
+    texto: 0.7
+    imagen: 0.3
+
+# Umbrales configurables (research.md "Dónde y cómo viven los umbrales
+# configurables"). Los de similitud/pHash son provisionales — se ajustan
+# empíricamente contra el conjunto de evaluación (Bloque 6, FR-034) en la
+# primera corrida real; documentar aquí cuándo se recalibraron.
+thresholds:
+  # Confianza mínima de descomposición para no pedir aclaración
+  # (documento fuente: 0.5 — FR-021, contracts/api.md `needs_clarification`).
+  decomposition_confidence: 0.5
+
+  # Similitud mínima para que un candidato cuente como resultado válido
+  # (FR-022 / `low_confidence_results`). Sin valor numérico en el documento
+  # fuente — fijado provisionalmente, a recalibrar con el conjunto de
+  # evaluación (Bloque 6) en la primera corrida real.
+  min_similarity: 0.35
+
+  # Distancia de Hamming máxima entre dos pHash para considerar dos
+  # imágenes "visualmente idénticas" a efectos de deduplicación (FR-010).
+  # Provisional — a recalibrar contra pares reales duplicados/no duplicados
+  # del catálogo adquirido en el Bloque 4.
+  phash_distance: 10
+
+  # Fallos de modelo consecutivos (llamada que falla del todo: no
+  # disponible / timeout / throttled con reintentos agotados) antes de
+  # abortar una corrida de operador (contracts/cli.md §Fallos de modelo).
+  # Compartido por `acquire`, `enrich`, `reindex`, `evaluate`.
+  model_failure_streak: 5

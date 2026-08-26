@@ -1,0 +1,55 @@
+# Tabla de precios por modelo/unidad (FR-042, Constitución III y VIII).
+#
+# PLACEHOLDER: las tarifas de abajo son valores de referencia razonables para
+# arrancar el desarrollo, NO una consulta real y reciente a la página de
+# precios de Amazon Bedrock. Antes de reportar cualquier costo a un cliente
+# real, un operador debe abrir la página de precios de Bedrock, actualizar
+# estos números y `consulted_date` a la fecha real de esa consulta. Cambiar
+# cualquier valor aquí basta para que `config.py` derive un `pricing_version`
+# (hash) distinto (T013) — nunca hay que declarar la versión a mano.
+#
+# Estructura: una entrada por slot de modelo (mismos nombres de slot que
+# `models.yaml`), y dentro de cada slot, una entrada por `unit_kind` que ese
+# slot puede reportar (`tokens` | `imagenes` | `documentos`, mismos valores
+# que `phase_events.unit_kind`). `usd_per_unit_in`/`usd_per_unit_out` están en
+# dólares por unidad individual (no por millar/millón) para que el cálculo de
+# costo sea una multiplicación directa contra `units_in`/`units_out`; `null`
+# cuando esa dirección no aplica (p. ej. un modelo de embedding no tiene
+# "unidades de salida" facturables aparte del vector).
+
+consulted_date: "2026-08-01"
+
+rates:
+  extraccion_html:
+    # Claude Haiku — nivel 3 de la cascada de extracción (research.md)
+    tokens:
+      usd_per_unit_in: 0.0000008
+      usd_per_unit_out: 0.000004
+
+  enriquecimiento_visual:
+    # Claude Sonnet — enriquecimiento visual, 1x por SKU (research.md)
+    tokens:
+      usd_per_unit_in: 0.000003
+      usd_per_unit_out: 0.000015
+
+  descomposicion:
+    # Claude Haiku — descomposición de consulta en runtime (research.md)
+    tokens:
+      usd_per_unit_in: 0.0000008
+      usd_per_unit_out: 0.000004
+
+  embedding:
+    # Nova 2 Multimodal Embeddings — un mismo modelo, dos formas de facturar
+    # según qué modalidad se embebe en cada llamada (imagen o texto)
+    tokens:
+      usd_per_unit_in: 0.00000013
+      usd_per_unit_out: null
+    imagenes:
+      usd_per_unit_in: 0.0003
+      usd_per_unit_out: null
+
+  rerank:
+    # Cohere Rerank 3.5 — cobra por documento reordenado, no por token
+    documentos:
+      usd_per_unit_in: 0.001
+      usd_per_unit_out: null

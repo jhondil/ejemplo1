@@ -1,0 +1,30 @@
+# Tiendas de origen y categoría objetivo (FR-001).
+# Única categoría de esta versión: camisas casuales de hombre (spec.md, Assumptions).
+#
+# Estas son tiendas de ejemplo para arrancar la adquisición (Bloque 4, T024-T033).
+# Antes de correr `acquire` en serio, revisar cada `category_url` contra el sitio
+# real y contra su `robots.txt` (Constitución II) — T024 lo hace en tiempo de
+# ejecución de todas formas, pero conviene no descubrir en la corrida que una
+# tienda cambió su URL de categoría. Cambiar/agregar/quitar tiendas aquí nunca
+# requiere tocar código (Constitución X).
+
+stores:
+  - retailer: zara
+    base_url: https://www.zara.com
+    category_url: https://www.zara.com/co/es/hombre-camisas-l737.html
+
+  - retailer: mango
+    base_url: https://shop.mango.com
+    category_url: https://shop.mango.com/co/hombre/camisas_c11040
+
+  - retailer: hm
+    base_url: https://www2.hm.com
+    category_url: https://www2.hm.com/es_co/hombre/productos/camisas.html
+
+  - retailer: uniqlo
+    base_url: https://www.uniqlo.com
+    category_url: https://www.uniqlo.com/co/es/men/shirts
+
+  - retailer: falabella
+    base_url: https://www.falabella.com
+    category_url: https://www.falabella.com/falabella-co/category/cat70057/Camisas-hombre

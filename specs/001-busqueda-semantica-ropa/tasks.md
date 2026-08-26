@@ -47,13 +47,13 @@
 **Depende de**: Bloque 1
 **Carpetas**: `back/config/`, `back/app/config.py`, `back/app/db.py`
 
-- [ ] T007 [P] Crear `back/config/sources.yaml` con 3-5 tiendas de ejemplo y su categoría objetivo (FR-001)
-- [ ] T008 [P] Crear `back/config/pricing.yaml` con la tabla de precios por modelo/unidad y `consulted_date` (FR-042)
-- [ ] T009 [P] Crear `back/config/attributes.yaml` con los enums cerrados de data-model.md §Esquema de atributos (Constitución VI, FR-014)
-- [ ] T010 [P] Crear `back/config/models.yaml`: identificador de modelo por slot, **dimensión del vector de embedding = 1024** (documento fuente §5 — a esta escala de catálogo 3072 no aporta mejora y triplica el almacenamiento, 256 pierde el matiz que la búsqueda semántica necesita capturar; cambiarla después obliga a reindexar todo el catálogo), pesos de fusión de vectores por modo, umbral de confianza, umbral mínimo de similitud, umbral de distancia de pHash (data-model.md §Configuración)
-- [ ] T011 Implementar `back/app/config.py`: carga y validación Pydantic de los cuatro YAML anteriores más variables de entorno (Constitución X)
-- [ ] T012 Implementar `back/app/db.py`: conexión SQLite y creación de las seis tablas de data-model.md (`products`, `attributes`, `embeddings`, `query_log`, `phase_events`, `pricing_snapshots`), SQL directo sin ORM
-- [ ] T013 Implementar en `back/app/config.py` el cálculo de `pricing_version` como hash SHA-256 del contenido canónico de `pricing.yaml`, la inserción automática en `pricing_snapshots` cuando el hash es nuevo, y la verificación ruidosa cuando el hash ya existe pero el contenido difiere (Constitución VIII; data-model.md §Historial de tarifas)
+- [X] T007 [P] Crear `back/config/sources.yaml` con 3-5 tiendas de ejemplo y su categoría objetivo (FR-001)
+- [X] T008 [P] Crear `back/config/pricing.yaml` con la tabla de precios por modelo/unidad y `consulted_date` (FR-042)
+- [X] T009 [P] Crear `back/config/attributes.yaml` con los enums cerrados de data-model.md §Esquema de atributos (Constitución VI, FR-014)
+- [X] T010 [P] Crear `back/config/models.yaml`: identificador de modelo por slot, **dimensión del vector de embedding = 1024** (documento fuente §5 — a esta escala de catálogo 3072 no aporta mejora y triplica el almacenamiento, 256 pierde el matiz que la búsqueda semántica necesita capturar; cambiarla después obliga a reindexar todo el catálogo), pesos de fusión de vectores por modo, umbral de confianza, umbral mínimo de similitud, umbral de distancia de pHash (data-model.md §Configuración)
+- [X] T011 Implementar `back/app/config.py`: carga y validación Pydantic de los cuatro YAML anteriores más variables de entorno (Constitución X)
+- [X] T012 Implementar `back/app/db.py`: conexión SQLite y creación de las seis tablas de data-model.md (`products`, `attributes`, `embeddings`, `query_log`, `phase_events`, `pricing_snapshots`), SQL directo sin ORM
+- [X] T013 Implementar en `back/app/config.py` el cálculo de `pricing_version` como hash SHA-256 del contenido canónico de `pricing.yaml`, la inserción automática en `pricing_snapshots` cuando el hash es nuevo, y la verificación ruidosa cuando el hash ya existe pero el contenido difiere (Constitución VIII; data-model.md §Historial de tarifas)
 
 **Checkpoint**: `config.py` carga los cuatro YAML sin error; `db.py` crea las seis tablas en un SQLite vacío; editar un precio en `pricing.yaml` produce un `pricing_version` distinto.
 
